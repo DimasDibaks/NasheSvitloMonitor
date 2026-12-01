@@ -252,7 +252,15 @@ def _render_timeline(date_text, schedule, output_path):
             canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, stroke_paint)
 
         label_y = bar_bottom + 30.0
-        for boundary in boundaries:
+        label_boundaries = [start]
+        next_hour = ((start // 60) + 1) * 60
+        while next_hour < end:
+            label_boundaries.append(next_hour)
+            next_hour += 60
+        if end != start:
+            label_boundaries.append(end)
+
+        for boundary in label_boundaries:
             x = left + (boundary - start) * px_per_hour / 60.0
             canvas.drawLine(float(x), bar_bottom, float(x), bar_bottom + 8.0, tick_paint)
             label = _format_clock(boundary)
