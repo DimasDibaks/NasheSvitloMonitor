@@ -507,7 +507,9 @@ class Monitor:
         while not _stop_event.is_set():
             for record in list(self.timeline_messages):
                 try:
-                    message_id = int(record.get("photo_id", record["id"]))
+                    if not record.get("photo_id"):
+                        continue
+                    message_id = int(record["photo_id"])
                     date_text = str(record["date"])
                     schedule = record["schedule"]
                     weekday = WEEKDAYS_UA[datetime.strptime(date_text, "%d.%m.%Y").date().weekday()]
