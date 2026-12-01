@@ -151,6 +151,7 @@ class Monitor:
         self.bot = TelegramClient(str(SESSION_DIR / "bot_session"), self.api_id, self.api_hash)
         self.source_entities = []
         self.target_entity = None
+        self.bot_target_entity = None
         self.processed = _load(FILES["processed"], {})
         self.last_ids = _load(FILES["last_ids"], {})
         self.last_source = _load(FILES["last_source"], {})
@@ -180,7 +181,7 @@ class Monitor:
                 if await self._destination_contains(text):
                     sent_ids.append(None)
                     continue
-                sent = await self.bot.send_message(self.target_entity, text)
+                sent = await self.bot.send_message(self.bot_target_entity, text)
                 sent_ids.append(sent.id)
             return sent_ids
 
@@ -268,13 +269,13 @@ class Monitor:
                 today = datetime.now().strftime("%d.%m.%Y")
                 message_id = self.daily_messages.get(today)
                 if message_id and int(message_id) != int(self.last_pinned or 0):
-                    await self.bot.pin_message(self.target_entity, int(message_id), notify=False)
+                    await self.bot.pin_message(self.bot_target_entity, int(message_id), notify=False)
                     previous = int(self.last_pinned or 0)
                     self.last_pinned = int(message_id)
                     _save(FILES["last_pinned"], {"id": self.last_pinned})
                     if previous and previous != self.last_pinned:
                         try:
-                            await self.bot.unpin_message(self.target_entity, previous)
+                            await self.bot.unpin_message(self.bot_target_entity, previous)
                         except Exception:
                             pass
             except Exception as exc:
@@ -299,6 +300,7 @@ class Monitor:
             _status('Діагностика: Telegram-бот запущено')
             _status('Діагностика: шукаю цільовий канал')
             self.target_entity = await self.user.get_entity(self.target)
+            self.bot_target_entity = await self.bot.get_entity(self.target)
             _status('Діагностика: цільовий канал знайдено')
             _status('Діагностика: шукаю канали-джерела')
             self.source_entities = [await self.user.get_entity(item) for item in self.sources]
