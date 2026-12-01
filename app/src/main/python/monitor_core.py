@@ -320,15 +320,22 @@ class Monitor:
     async def _destination_contains(self, text):
         return await self._destination_find(text) is not None
 
-    async def _send_timeline_photo(self, caption, schedule, date_value):
+    async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
         _render_timeline(date_value.strftime("%d.%m.%Y"), schedule, image_path)
-        sent = await self.bot.send_file(
+
+        if text_message_id is None:
+            text_sent = await self.bot.send_message(
+                self.bot_target_entity, caption
+            )
+            text_message_id = int(text_sent.id)
+
+        photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path),
-            caption=caption,
+            reply_to=text_message_id,
         )
-        return int(sent.id)
+        return int(text_message_id), int(photo_sent.id)
 
     async def _send_failover(self, source_chat_id, source_message_id, outgoing):
         lock_key = f"{source_chat_id}:{source_message_id}"
@@ -352,10 +359,22 @@ class Monitor:
         async with lock:
             if self.role == 1:
                 await asyncio.sleep(self.backup_delay)
+
             existing_id = await self._destination_find(caption)
             if existing_id is not None:
-                return existing_id
-            return await self._send_timeline_photo(caption, schedule, date_value)
+                async for reply in self.bot.iter_messages(
+                    self.bot_target_entity, reply_to=existing_id, limit=1
+                ):
+                    if reply.media:
+                        return existing_id, int(reply.id)
+
+                return await self._send_timeline_photo(
+                    caption, schedule, date_value, existing_id
+                )
+
+            return await self._send_timeline_photo(
+                caption, schedule, date_value
+            )
 
     async def _send_source_post(self, message, chat_name, text, emergency=False):
         if emergency:
@@ -389,11 +408,12 @@ class Monitor:
                 f"Група {group}: {', '.join(part.strip() for part in re.split(r'[,;\\n]+', value) if part.strip())}"
                 for group, value in schedule.items()
             )
-            caption = "\\n".join(short_lines)
+            caption = "\n".join(short_lines)
 
-            message_id = await self._send_timeline_failover(
+            text_message_id, photo_message_id = await self._send_timeline_failover(
                 message.chat_id, message.id, caption, schedule, date_value
             )
+            message_id = text_message_id
 
             if message_id is not None:
                 day_key = date_value.strftime("%d.%m.%Y")
@@ -401,7 +421,9 @@ class Monitor:
                 _save(FILES["daily"], self.daily_messages)
 
                 record = {
-                    "id": int(message_id),
+                    "id": int(text_message_id),
+                    "text_id": int(text_message_id),
+                    "photo_id": int(photo_message_id),
                     "date": day_key,
                     "schedule": schedule,
                 }
@@ -477,7 +499,7 @@ class Monitor:
         while not _stop_event.is_set():
             for record in list(self.timeline_messages):
                 try:
-                    message_id = int(record["id"])
+                    message_id = int(record.get("photo_id", record["id"]))
                     date_text = str(record["date"])
                     schedule = record["schedule"]
                     weekday = WEEKDAYS_UA[datetime.strptime(date_text, "%d.%m.%Y").date().weekday()]
@@ -489,7 +511,7 @@ class Monitor:
                     image_path = DATA_DIR / f"timeline_{message_id}.png"
                     _render_timeline(date_text, schedule, image_path)
                     await self.bot.edit_message(
-                        self.bot_target_entity, message_id, caption, file=str(image_path)
+                        self.bot_target_entity, message_id, file=str(image_path)
                     )
                 except Exception as exc:
                     _status(f"Не вдалося оновити шкалу {record.get('id')}: {exc}")
