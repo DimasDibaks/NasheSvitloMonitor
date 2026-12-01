@@ -46,9 +46,15 @@ _active_monitor = None
 
 
 def _status(message):
+    message = str(message)
+    try:
+        from java import jclass
+        jclass("android.util.Log").i("NasheMonitorPy", message)
+    except Exception:
+        pass
     if _status_callback:
         try:
-            _status_callback(str(message))
+            _status_callback(message)
         except Exception:
             pass
 
