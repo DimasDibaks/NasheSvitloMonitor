@@ -279,12 +279,20 @@ class Monitor:
         poll_task = None
         pin_task = None
         try:
+            _status('Діагностика: підключаю Telegram-акаунт')
             await self.user.connect()
+            _status('Діагностика: Telegram-акаунт підключено')
             if not await self.user.is_user_authorized():
                 raise RuntimeError("Telegram-акаунт не авторизований. Спочатку заверши вхід у застосунку.")
+            _status('Діагностика: запускаю Telegram-бота')
             await self.bot.start(bot_token=self.bot_token)
+            _status('Діагностика: Telegram-бот запущено')
+            _status('Діагностика: шукаю цільовий канал')
             self.target_entity = await self.user.get_entity(self.target)
+            _status('Діагностика: цільовий канал знайдено')
+            _status('Діагностика: шукаю канали-джерела')
             self.source_entities = [await self.user.get_entity(item) for item in self.sources]
+            _status(f'Діагностика: знайдено джерел: {len(self.source_entities)}')
             _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
 
             # Register live handlers and poll missed messages every 30 seconds.
