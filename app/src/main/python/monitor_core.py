@@ -211,7 +211,7 @@ def _render_timeline(date_text, schedule, output_path):
     label_paint = Paint()
     label_paint.setAntiAlias(True)
     label_paint.setColor(jint(Color.parseColor("#202124")))
-    label_paint.setTextSize(24.0)
+    label_paint.setTextSize(20.0)
 
     fill_paint = Paint()
     fill_paint.setAntiAlias(True)
@@ -371,9 +371,9 @@ class Monitor:
             existing_id = await self._destination_find(caption)
             if existing_id is not None:
                 async for reply in self.bot.iter_messages(
-                    self.bot_target_entity, reply_to=existing_id, limit=1
+                    self.bot_target_entity, reply_to=existing_id, limit=10
                 ):
-                    if reply.media:
+                    if reply.photo:
                         return existing_id, int(reply.id)
 
                 return await self._send_timeline_photo(
@@ -505,27 +505,66 @@ class Monitor:
 
     async def _update_timeline_images(self):
         while not _stop_event.is_set():
+            now = datetime.now().timestamp()
+            delay = (-now) % 1800
+            if delay:
+                await asyncio.sleep(delay)
+            if _stop_event.is_set():
+                break
+
             for record in list(self.timeline_messages):
                 try:
                     if not record.get("photo_id"):
                         continue
                     message_id = int(record["photo_id"])
+                    text_message_id = int(record.get("text_id", record["id"]))
                     date_text = str(record["date"])
                     schedule = record["schedule"]
-                    weekday = WEEKDAYS_UA[datetime.strptime(date_text, "%d.%m.%Y").date().weekday()]
-                    lines = ["🇺🇦НАША ГРУПА🔱", f"{weekday}, {date_text}"]
-                    for group, value in schedule.items():
-                        intervals = ", ".join(part.strip() for part in re.split(r"[,;\n]+", value) if part.strip())
-                        lines.append(f"Група {group}: {intervals}")
-                    caption = "\n".join(lines)
+
+                    photo = await self.bot.get_messages(
+                        self.bot_target_entity, ids=message_id
+                    )
+                    if not photo:
+                        image_path = DATA_DIR / f"timeline_{date_text.replace('.', '')}.png"
+                        _render_timeline(date_text, schedule, image_path)
+                        sent = await self.bot.send_file(
+                            self.bot_target_entity,
+                            str(image_path),
+                            reply_to=text_message_id,
+                        )
+                        record["photo_id"] = int(sent.id)
+                        _save(FILES["timelines"], self.timeline_messages)
+                        _status(
+                            f"Шкалу {text_message_id}: замінено фото "
+                            f"{message_id} на {sent.id}"
+                        )
+                        continue
+
                     image_path = DATA_DIR / f"timeline_{message_id}.png"
                     _render_timeline(date_text, schedule, image_path)
-                    await self.bot.edit_message(
-                        self.bot_target_entity, message_id, file=str(image_path)
-                    )
+                    try:
+                        await self.bot.edit_message(
+                            self.bot_target_entity, message_id, file=str(image_path)
+                        )
+                    except Exception as edit_exc:
+                        sent = await self.bot.send_file(
+                            self.bot_target_entity,
+                            str(image_path),
+                            reply_to=text_message_id,
+                        )
+                        record["photo_id"] = int(sent.id)
+                        _save(FILES["timelines"], self.timeline_messages)
+                        _status(
+                            f"Шкалу {text_message_id}: помилка редагування фото "
+                            f"{message_id}; надіслано заміну {sent.id}. "
+                            f"{type(edit_exc).__name__}: {edit_exc}"
+                        )
                 except Exception as exc:
-                    _status(f"Не вдалося оновити шкалу {record.get('id')}: {exc}")
-            await asyncio.sleep(1800)
+                    _status(
+                        f"Помилка шкали: текст ID {record.get('text_id', record.get('id'))}, "
+                        f"фото ID {record.get('photo_id')}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
 
     async def _pin_daily_message(self):
         while not _stop_event.is_set():
@@ -562,7 +601,8 @@ class Monitor:
                 raise RuntimeError("Telegram-акаунт не авторизований. Спочатку заверши вхід у застосунку.")
             _status('Діагностика: запускаю Telegram-бота')
             await self.bot.start(bot_token=self.bot_token)
-            _status('Діагностика: Telegram-бот запущено')
+            self.bot_id = int((await self.bot.get_me()).id)
+            _status(f'Діагностика: Telegram-бот запущено · ID: {self.bot_id}')
             _status('Діагностика: шукаю цільовий канал')
             self.target_entity = await self.user.get_entity(self.target)
             self.bot_target_entity = await self.bot.get_entity(self.target)
