@@ -18,6 +18,12 @@ object TelegramRuntime {
     fun isUserAuthorized(apiId: Long, apiHash: String): Boolean =
         module().callAttr("session_authorized", apiId, apiHash).toBoolean()
 
+    private fun pythonList(values: List<String>): PyObject {
+        val result = Python.getInstance().getBuiltins().callAttr("list")
+        values.forEach { result.callAttr("append", it) }
+        return result
+    }
+
     /** Blocking call: always execute from a dedicated service thread. */
     fun startMonitor(
         apiId: Long,
@@ -32,7 +38,7 @@ object TelegramRuntime {
     ) {
         module().callAttr(
             "start_monitor", apiId, apiHash, botToken, phone,
-            sources, target, role, backupDelaySeconds, groups
+            pythonList(sources), target, role, backupDelaySeconds, pythonList(groups)
         )
     }
 }
