@@ -22,6 +22,10 @@ chaquopy {
     defaultConfig {
         version = '3.13'
         pip {
+            options '--no-deps'
+            install 'pyaes-whl==1.6.1'
+            install 'pyasn1==0.6.1'
+            install 'rsa==4.9.1'
             install 'telethon==1.45.0'
         }
     }
