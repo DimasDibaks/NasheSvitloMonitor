@@ -169,7 +169,7 @@ def _timeline_color(segment_start, segment_end, date_value, now):
 
 def _render_timeline(date_text, schedule, output_path):
     """Створює PNG шкали за допомогою Android Canvas."""
-    from java import jclass
+    from java import jclass, jint
 
     Bitmap = jclass("android.graphics.Bitmap")
     Canvas = jclass("android.graphics.Canvas")
@@ -199,18 +199,18 @@ def _render_timeline(date_text, schedule, output_path):
     bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     canvas = Canvas(bitmap)
     background_paint = Paint()
-    background_paint.setColor(Color.WHITE)
+    background_paint.setColor(jint(Color.WHITE))
     canvas.drawPaint(background_paint)
 
     title_paint = Paint()
     title_paint.setAntiAlias(True)
-    title_paint.setColor(Color.parseColor("#202124"))
+    title_paint.setColor(jint(Color.parseColor("#202124")))
     title_paint.setTextSize(30.0)
     title_paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
 
     label_paint = Paint()
     label_paint.setAntiAlias(True)
-    label_paint.setColor(Color.parseColor("#202124"))
+    label_paint.setColor(jint(Color.parseColor("#202124")))
     label_paint.setTextSize(24.0)
 
     fill_paint = Paint()
@@ -218,12 +218,12 @@ def _render_timeline(date_text, schedule, output_path):
 
     stroke_paint = Paint()
     stroke_paint.setAntiAlias(True)
-    stroke_paint.setColor(Color.BLACK)
+    stroke_paint.setColor(jint(Color.BLACK))
     stroke_paint.setStyle(Paint.Style.STROKE)
     stroke_paint.setStrokeWidth(3.0)
 
     tick_paint = Paint()
-    tick_paint.setColor(Color.BLACK)
+    tick_paint.setColor(jint(Color.BLACK))
     tick_paint.setStrokeWidth(2.0)
 
     for row_index, (group, interval_index, start, end) in enumerate(rows):
@@ -247,7 +247,7 @@ def _render_timeline(date_text, schedule, output_path):
             x1 = left + (segment_start - start) * px_per_hour / 60.0
             x2 = left + (segment_end - start) * px_per_hour / 60.0
             color = _timeline_color(segment_start, segment_end, date_value, now)
-            fill_paint.setColor(Color.parseColor(color))
+            fill_paint.setColor(jint(Color.parseColor(color)))
             canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, fill_paint)
             canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, stroke_paint)
 
