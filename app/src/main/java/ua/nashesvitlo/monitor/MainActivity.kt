@@ -3,6 +3,8 @@ package ua.nashesvitlo.monitor
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -184,6 +186,17 @@ class MainActivity : Activity() {
             }
         }
         content.addView(stop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        val copyDiagnostics = Button(this).apply {
+            text = "СКОПІЮВАТИ ДІАГНОСТИКУ"
+            setOnClickListener {
+                val diagnostic = MonitorService.currentStatus()
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Діагностика", diagnostic))
+                Toast.makeText(this@MainActivity, "Діагностику скопійовано", Toast.LENGTH_SHORT).show()
+            }
+        }
+        content.addView(copyDiagnostics, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+
         content.addView(section("ВАЖЛИВО"))
         content.addView(text("Telegram-дані зберігаються зашифрованими ключем Android Keystore. Код входу та пароль 2FA використовуються лише для авторизації й не зберігаються в налаштуваннях.", 13, muted, false))
         root.addView(scroll)
