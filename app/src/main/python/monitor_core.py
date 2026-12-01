@@ -154,7 +154,7 @@ def _timeline_color(segment_start, segment_end, date_value, now):
     if date_value < today:
         return "#20B2AA"
     if date_value > today:
-        return "#00A6D6"
+        return "#FF9999"
 
     current = now.hour * 60 + now.minute
     current_half_hour = (current // 30) * 30
@@ -163,7 +163,7 @@ def _timeline_color(segment_start, segment_end, date_value, now):
         return "#20B2AA"
     if segment_start <= current < segment_end:
         return "#8A2BE2"
-    return "#00A6D6"
+    return "#FF9999"
 
 
 
@@ -386,7 +386,7 @@ class Monitor:
 
     async def _send_source_post(self, message, chat_name, text, emergency=False):
         if emergency:
-            outgoing = [f"👻КАНАЛ👽 {chat_name}\\n\\n{text}"]
+            outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
             await self._send_failover(message.chat_id, message.id, outgoing)
         else:
             date_value = _date_from_text(text)
