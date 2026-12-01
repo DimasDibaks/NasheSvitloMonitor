@@ -39,6 +39,7 @@ FILES = {
     "daily": DATA_DIR / "daily_messages.json",
     "last_pinned": DATA_DIR / "last_pinned_message.json",
     "timelines": DATA_DIR / "timeline_messages.json",
+    "emergency": DATA_DIR / "emergency_state.json",
 }
 
 _stop_event = None
@@ -98,7 +99,7 @@ def _date_from_text(text):
 def _is_emergency(text):
     value = " ".join(_norm(text).casefold().split())
     phrases = (
-        "зараз діють екстрені відключення",
+        "діють екстрені відключення",
         "застосовані екстрені відключення",
         "запроваджені екстрені відключення",
         "введені екстрені відключення",
@@ -108,7 +109,7 @@ def _is_emergency(text):
         "введено режим екстрених відключень",
         "екстрене вимкнення світла",
         "екстрених та аварійних відключень",
-        "зараз діють аварійні відключення",
+        "діють аварійні відключення",
         "застосовані аварійні відключення",
         "запроваджені аварійні відключення",
         "введені аварійні відключення",
@@ -120,6 +121,28 @@ def _is_emergency(text):
         "аварійних та екстрених відключень",
     )
     return any(phrase in value for phrase in phrases)
+
+
+def _is_emergency_cancel(text):
+    value = _norm(text)
+    phrases = (
+        "екстрені відключення скасовано",
+        "екстрені відключення скасовані",
+        "скасовано екстрені відключення",
+        "скасовані екстрені відключення",
+        "екстрені відключення світла скасовано",
+        "екстрені відключення світла скасовані",
+        "аварійні відключення скасовано",
+        "аварійні відключення скасовані",
+        "скасовано аварійні відключення",
+        "скасовані аварійні відключення",
+        "аварійні відключення світла скасовано",
+        "аварійні відключення світла скасовані",
+        "графіки відключень скасовано",
+        "графіки відключень скасовані",
+    )
+    return any(phrase in value for phrase in phrases)
+
 
 def _extract_group_schedule(text, groups):
     result = {}
@@ -159,7 +182,7 @@ def _format_clock(minutes):
 
 
 
-def _timeline_color(segment_start, segment_end, date_value, now):
+def _timeline_color(segment_start, segment_end, date_value, now, emergency_active=False):
     today = now.date()
     if date_value < today:
         return "#20B2AA"
@@ -172,12 +195,12 @@ def _timeline_color(segment_start, segment_end, date_value, now):
     if segment_end <= current_half_hour:
         return "#20B2AA"
     if segment_start <= current < segment_end:
-        return "#8A2BE2"
+        return "#FF9999" if emergency_active else "#8A2BE2"
     return "#FF9999"
 
 
 
-def _render_timeline(date_text, schedule, output_path):
+def _render_timeline(date_text, schedule, output_path, emergency_active=False):
     """Створює PNG шкали за допомогою Android Canvas."""
     from java import jclass, jint
 
@@ -256,7 +279,7 @@ def _render_timeline(date_text, schedule, output_path):
         for segment_start, segment_end in zip(boundaries, boundaries[1:]):
             x1 = left + (segment_start - start) * px_per_hour / 60.0
             x2 = left + (segment_end - start) * px_per_hour / 60.0
-            color = _timeline_color(segment_start, segment_end, date_value, now)
+            color = _timeline_color(segment_start, segment_end, date_value, now, emergency_active)
             fill_paint.setColor(jint(Color.parseColor(color)))
             canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, fill_paint)
             canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, stroke_paint)
@@ -323,6 +346,7 @@ class Monitor:
         self.last_schedule = _load(FILES["last_schedule"], {})
         self.daily_messages = _load(FILES["daily"], {})
         self.timeline_messages = _load(FILES["timelines"], [])
+        self.emergency_active = bool(_load(FILES["emergency"], False))
         self.last_pinned = _load(FILES["last_pinned"], {"id": 0}).get("id", 0)
         self._locks = {}
         self._process_locks = {}
@@ -340,7 +364,7 @@ class Monitor:
 
     async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
-        _render_timeline(date_value.strftime("%d.%m.%Y"), schedule, image_path)
+        _render_timeline(date_value.strftime("%d.%m.%Y"), schedule, image_path, self.emergency_active)
 
         if text_message_id is None:
             text_sent = await self.bot.send_message(
@@ -477,8 +501,16 @@ class Monitor:
         async with lock:
             if self.processed.get(key):
                 return
-            if _is_emergency(text):
+            if _is_emergency_cancel(text):
                 await self._send_source_post(message, chat_name, text, emergency=True)
+                self.emergency_active = False
+                _save(FILES["emergency"], self.emergency_active)
+                await self._refresh_timeline_images()
+            elif _is_emergency(text):
+                await self._send_source_post(message, chat_name, text, emergency=True)
+                self.emergency_active = True
+                _save(FILES["emergency"], self.emergency_active)
+                await self._refresh_timeline_images()
             else:
                 normalized = _norm(text)
                 if any(_norm(phrase) in normalized for phrase in EXCLUDE_PHRASES):
@@ -520,6 +552,40 @@ class Monitor:
         await asyncio.sleep(30)
 
 
+    async def _refresh_timeline_images(self):
+        for record in list(self.timeline_messages):
+            if _stop_event.is_set():
+                break
+            if not record.get("photo_id"):
+                continue
+
+            message_id = int(record["photo_id"])
+            text_message_id = int(record.get("text_id", record["id"]))
+            date_text = str(record["date"])
+            schedule = record["schedule"]
+            image_path = DATA_DIR / f"timeline_{message_id}.png"
+
+            while not _stop_event.is_set():
+                try:
+                    _render_timeline(
+                        date_text, schedule, image_path, self.emergency_active
+                    )
+                    await self.bot.edit_message(
+                        self.bot_target_entity,
+                        message_id,
+                        file=str(image_path),
+                    )
+                    _status(
+                        f"Шкалу {text_message_id}: оновлено фото {message_id}"
+                    )
+                    break
+                except Exception as exc:
+                    _status(
+                        f"Помилка оновлення шкали {text_message_id}: "
+                        f"{type(exc).__name__}: {exc}. Повтор через 10 секунд"
+                    )
+                    await asyncio.sleep(10)
+
     async def _update_timeline_images(self):
         while not _stop_event.is_set():
             now = datetime.now().timestamp()
@@ -528,31 +594,7 @@ class Monitor:
                 await asyncio.sleep(delay)
             if _stop_event.is_set():
                 break
-
-            for record in list(self.timeline_messages):
-                if not record.get("photo_id"):
-                    continue
-
-                message_id = int(record["photo_id"])
-                text_message_id = int(record.get("text_id", record["id"]))
-                date_text = str(record["date"])
-                schedule = record["schedule"]
-                image_path = DATA_DIR / f"timeline_{message_id}.png"
-
-                while not _stop_event.is_set():
-                    try:
-                        _render_timeline(date_text, schedule, image_path)
-                        await self.bot.edit_message(
-                            self.bot_target_entity,
-                            message_id,
-                            file=str(image_path),
-                        )
-                        _status(
-                            f"Шкалу {text_message_id}: оновлено фото {message_id}"
-                        )
-                        break
-                    except Exception:
-                        await asyncio.sleep(10)
+            await self._refresh_timeline_images()
 
     async def _pin_daily_message(self):
         while not _stop_event.is_set():
