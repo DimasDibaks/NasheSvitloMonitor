@@ -1,0 +1,119 @@
+package ua.nashesvitlo.monitor
+
+import android.app.*
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import com.chaquo.python.Python
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MonitorService : Service() {
+    companion object {
+        const val ACTION_START = "ua.nashesvitlo.monitor.START"
+        const val ACTION_STOP = "ua.nashesvitlo.monitor.STOP"
+        const val EXTRA_ROLE = "role"
+        const val EXTRA_DELAY = "delay"
+        const val EXTRA_GROUPS = "groups"
+        private const val CHANNEL_ID = "monitor_status"
+        private const val NOTIFICATION_ID = 5101
+    }
+
+    private val running = AtomicBoolean(false)
+    @Volatile private var monitorThread: Thread? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(CHANNEL_ID, "Стан моніторингу", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopMonitorAndSelf()
+            return START_NOT_STICKY
+        }
+        val config = SettingsStore.load(this)
+        val role = intent?.getIntExtra(EXTRA_ROLE, config.role) ?: config.role
+        val delay = intent?.getLongExtra(EXTRA_DELAY, config.backupDelaySeconds) ?: config.backupDelaySeconds
+        val groups = intent?.getStringExtra(EXTRA_GROUPS) ?: config.groups
+        startForeground(NOTIFICATION_ID, notification("Перевірка авторизації Telegram · групи: $groups"))
+
+        if (running.compareAndSet(false, true)) {
+            monitorThread = Thread({ runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
+        }
+        return START_STICKY
+    }
+
+    private fun runMonitor(role: Int, delay: Long, groupsText: String) {
+        try {
+            val credentials = CredentialsStore.load(this)
+                ?: throw IllegalStateException("Спочатку збережи Telegram-дані в розділі авторизації.")
+            val apiId = credentials.apiId.toLongOrNull()
+                ?: throw IllegalStateException("API ID має бути числом.")
+            val authorized = TelegramRuntime.isUserAuthorized(apiId, credentials.apiHash)
+            if (!authorized) throw IllegalStateException("Telegram-акаунт не авторизований. Отримай код і заверши вхід.")
+
+            val settings = SettingsStore.load(this)
+            val sources = settings.sourceChannels.split(Regex("[\\r\\n,;]+" )).map { it.trim() }.filter { it.isNotEmpty() }
+            val groups = groupsText.split(Regex("[,;\\s]+" )).map { it.trim() }.filter { it.isNotEmpty() }
+            if (sources.isEmpty()) throw IllegalStateException("Не вказані канали-джерела.")
+            if (groups.isEmpty()) throw IllegalStateException("Не вказані групи для моніторингу.")
+            updateNotification("Telegram підключається · групи: ${groups.joinToString(", ")}")
+            TelegramRuntime.startMonitor(
+                apiId, credentials.apiHash, credentials.botToken, credentials.phone,
+                sources, settings.targetChannel, role, delay, groups
+            )
+        } catch (e: Exception) {
+            updateNotification("Помилка: ${e.message ?: e.javaClass.simpleName}")
+            running.set(false)
+            stopForeground(false)
+            stopSelf()
+            return
+        }
+        running.set(false)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun stopMonitorAndSelf() {
+        try {
+            if (Python.isStarted()) {
+                Python.getInstance().getModule("telegram_engine").callAttr("stop_monitor")
+            }
+        } catch (_: Exception) { }
+        monitorThread?.interrupt()
+        stopSelf()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun notification(message: String): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
+            else Notification.Builder(this)
+        return builder.setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Nashe Svitlo Monitor")
+            .setContentText(message)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+    }
+
+    override fun onDestroy() {
+        stopMonitorAndSelfIfRunning()
+        super.onDestroy()
+    }
+
+    private fun stopMonitorAndSelfIfRunning() {
+        if (running.get()) {
+            try {
+                if (Python.isStarted()) Python.getInstance().getModule("telegram_engine").callAttr("stop_monitor")
+            } catch (_: Exception) { }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
