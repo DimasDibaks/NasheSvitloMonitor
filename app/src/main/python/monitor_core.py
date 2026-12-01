@@ -97,19 +97,11 @@ def _date_from_text(text):
 
 def _is_emergency(text):
     value = _norm(text)
-    # Emergency/accident notices bypass the normal group/date filters.
     markers = (
         "екстрен",
         "аварійн",
-        "аварійному відключ",
-        "аварійне відключ",
-        "аварія",
-        "термінов",
-        "пошкоджен",
-        "відключення через авар",
     )
     return any(marker in value for marker in markers)
-
 
 def _extract_group_schedule(text, groups):
     result = {}
@@ -211,7 +203,7 @@ def _render_timeline(date_text, schedule, output_path):
     label_paint = Paint()
     label_paint.setAntiAlias(True)
     label_paint.setColor(jint(Color.parseColor("#202124")))
-    label_paint.setTextSize(20.0)
+    label_paint.setTextSize(16.0)
 
     fill_paint = Paint()
     fill_paint.setAntiAlias(True)
@@ -513,58 +505,29 @@ class Monitor:
                 break
 
             for record in list(self.timeline_messages):
-                try:
-                    if not record.get("photo_id"):
-                        continue
-                    message_id = int(record["photo_id"])
-                    text_message_id = int(record.get("text_id", record["id"]))
-                    date_text = str(record["date"])
-                    schedule = record["schedule"]
+                if not record.get("photo_id"):
+                    continue
 
-                    photo = await self.bot.get_messages(
-                        self.bot_target_entity, ids=message_id
-                    )
-                    if not photo:
-                        image_path = DATA_DIR / f"timeline_{date_text.replace('.', '')}.png"
-                        _render_timeline(date_text, schedule, image_path)
-                        sent = await self.bot.send_file(
-                            self.bot_target_entity,
-                            str(image_path),
-                            reply_to=text_message_id,
-                        )
-                        record["photo_id"] = int(sent.id)
-                        _save(FILES["timelines"], self.timeline_messages)
-                        _status(
-                            f"Шкалу {text_message_id}: замінено фото "
-                            f"{message_id} на {sent.id}"
-                        )
-                        continue
+                message_id = int(record["photo_id"])
+                text_message_id = int(record.get("text_id", record["id"]))
+                date_text = str(record["date"])
+                schedule = record["schedule"]
+                image_path = DATA_DIR / f"timeline_{message_id}.png"
 
-                    image_path = DATA_DIR / f"timeline_{message_id}.png"
-                    _render_timeline(date_text, schedule, image_path)
+                while not _stop_event.is_set():
                     try:
+                        _render_timeline(date_text, schedule, image_path)
                         await self.bot.edit_message(
-                            self.bot_target_entity, message_id, file=str(image_path)
-                        )
-                    except Exception as edit_exc:
-                        sent = await self.bot.send_file(
                             self.bot_target_entity,
-                            str(image_path),
-                            reply_to=text_message_id,
+                            message_id,
+                            file=str(image_path),
                         )
-                        record["photo_id"] = int(sent.id)
-                        _save(FILES["timelines"], self.timeline_messages)
                         _status(
-                            f"Шкалу {text_message_id}: помилка редагування фото "
-                            f"{message_id}; надіслано заміну {sent.id}. "
-                            f"{type(edit_exc).__name__}: {edit_exc}"
+                            f"Шкалу {text_message_id}: оновлено фото {message_id}"
                         )
-                except Exception as exc:
-                    _status(
-                        f"Помилка шкали: текст ID {record.get('text_id', record.get('id'))}, "
-                        f"фото ID {record.get('photo_id')}: "
-                        f"{type(exc).__name__}: {exc}"
-                    )
+                        break
+                    except Exception:
+                        await asyncio.sleep(10)
 
     async def _pin_daily_message(self):
         while not _stop_event.is_set():
