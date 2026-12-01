@@ -459,7 +459,7 @@ class Monitor:
                         self.last_ids[chat_id] = max(last_id, newest)
                         _save(FILES["last_ids"], self.last_ids)
             except Exception as exc:
-                _status(f"Помилка опитування: {exc}")
+                _status(f"Помилка опитування ({type(exc).__name__}): {exc!r}")
             await asyncio.sleep(30)
 
 
