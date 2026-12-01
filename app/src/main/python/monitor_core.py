@@ -186,7 +186,7 @@ class Monitor:
             return sent_ids
 
     async def _send_source_post(self, message, chat_name, text, emergency=False):
-        outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
+        outgoing = []
         if not emergency:
             date_value = _date_from_text(text)
             if not date_value:
@@ -204,8 +204,10 @@ class Monitor:
                 return
             weekday = WEEKDAYS_UA[date_value.weekday()]
             short_lines = ["🇺🇦НАША ГРУПА🔱", f"{weekday}, {date_value.strftime('%d.%m.%Y')}"]
-            short_lines.extend(f"Група {group}: {value}" for group, value in schedule.items())
+            short_lines.extend(f"Група {group}: {', '.join(part.strip() for part in re.split(r'[,;\n]+', value) if part.strip())}" for group, value in schedule.items())
             outgoing.append("\n".join(short_lines))
+        else:
+            outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
 
         sent_ids = await self._send_failover(message.chat_id, message.id, outgoing)
         if not emergency:
