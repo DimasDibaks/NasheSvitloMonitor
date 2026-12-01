@@ -4,6 +4,8 @@ import android.app.*
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.chaquo.python.Python
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,6 +20,14 @@ class MonitorService : Service() {
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
+        @Volatile private var instance: MonitorService? = null
+
+        @JvmStatic
+        fun updateStatus(message: String) {
+            Handler(Looper.getMainLooper()).post {
+                instance?.updateNotification(message)
+            }
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -25,6 +35,7 @@ class MonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         Log.i(TAG, "onCreate: сервіс створено")
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "Стан моніторингу", NotificationManager.IMPORTANCE_LOW)
@@ -113,6 +124,7 @@ class MonitorService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
         stopMonitorAndSelfIfRunning()
+        if (instance === this) instance = null
         super.onDestroy()
     }
 

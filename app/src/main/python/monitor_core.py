@@ -50,8 +50,12 @@ def _status(message):
     try:
         from java import jclass
         jclass("android.util.Log").i("NasheMonitorPy", message)
-    except Exception:
-        pass
+        jclass("ua.nashesvitlo.monitor.MonitorService").updateStatus(message)
+    except Exception as e:
+        try:
+            jclass("android.util.Log").e("NasheMonitorPy", "Не вдалося оновити сповіщення: " + str(e))
+        except Exception:
+            pass
     if _status_callback:
         try:
             _status_callback(message)
