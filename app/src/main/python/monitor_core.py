@@ -404,10 +404,17 @@ class Monitor:
                 "🇺🇦НАША ГРУПА🔱",
                 f"{weekday}, {date_value.strftime('%d.%m.%Y')}",
             ]
-            short_lines.extend(
-                f"Група {group}: {', '.join(part.strip() for part in re.split(r'[,;\\n]+', value) if part.strip())}"
-                for group, value in schedule.items()
-            )
+            for group, value in schedule.items():
+                parts = [
+                    part.strip()
+                    for part in re.split(r"[,;\n]+", value)
+                    if part.strip()
+                ]
+                short_lines.append(f"Група {group}:")
+                short_lines.extend(
+                    f"- {part}{',' if index < len(parts) - 1 else '.'}"
+                    for index, part in enumerate(parts)
+                )
             caption = "\n".join(short_lines)
 
             text_message_id, photo_message_id = await self._send_timeline_failover(
