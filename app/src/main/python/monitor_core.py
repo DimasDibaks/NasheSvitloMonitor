@@ -37,6 +37,7 @@ FILES = {
     "last_schedule": DATA_DIR / "last_group_schedule.json",
     "daily": DATA_DIR / "daily_messages.json",
     "last_pinned": DATA_DIR / "last_pinned_message.json",
+    "timelines": DATA_DIR / "timeline_messages.json",
 }
 
 _stop_event = None
@@ -129,6 +130,149 @@ def _extract_group_schedule(text, groups):
     return result
 
 
+
+def _parse_intervals(value):
+    pattern = r"(?<!\d)(\d{1,2})(?::([0-5]\d))?\s*[–—-]\s*(\d{1,2})(?::([0-5]\d))?(?!\d)"
+    intervals = []
+    for match in re.finditer(pattern, value or ""):
+        start = int(match.group(1)) * 60 + int(match.group(2) or 0)
+        end = int(match.group(3)) * 60 + int(match.group(4) or 0)
+        if 0 <= start < end <= 24 * 60:
+            intervals.append((start, end))
+    return intervals
+
+
+def _format_clock(minutes):
+    hour, minute = divmod(minutes, 60)
+    return f"{hour}:{minute:02d}" if minute else str(hour)
+
+
+
+def _timeline_color(segment_start, segment_end, date_value, now):
+    today = now.date()
+    if date_value < today:
+        return "#20B2AA"
+    if date_value > today:
+        return "#00A6D6"
+
+    current = now.hour * 60 + now.minute
+    current_half_hour = (current // 30) * 30
+
+    if segment_end <= current_half_hour:
+        return "#20B2AA"
+    if segment_start <= current < segment_end:
+        return "#8A2BE2"
+    return "#00A6D6"
+
+
+
+def _render_timeline(date_text, schedule, output_path):
+    """Створює PNG шкали за допомогою Android Canvas."""
+    from java import jclass
+
+    Bitmap = jclass("android.graphics.Bitmap")
+    Canvas = jclass("android.graphics.Canvas")
+    Paint = jclass("android.graphics.Paint")
+    Color = jclass("android.graphics.Color")
+    Typeface = jclass("android.graphics.Typeface")
+    FileOutputStream = jclass("java.io.FileOutputStream")
+
+    date_value = datetime.strptime(date_text, "%d.%m.%Y").date()
+    now = datetime.now()
+    rows = []
+    max_duration = 1
+
+    for group, value in schedule.items():
+        for index, (start, end) in enumerate(_parse_intervals(value), 1):
+            rows.append((str(group), index, start, end))
+            max_duration = max(max_duration, end - start)
+
+    if not rows:
+        raise ValueError("У розкладі немає часових інтервалів")
+
+    px_per_hour = 120
+    left = 70
+    width = max(720, left + int(max_duration * px_per_hour / 60) + 100)
+    height = 70 + len(rows) * 125
+
+    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    canvas = Canvas(bitmap)
+    canvas.drawColor(Color.WHITE)
+
+    title_paint = Paint()
+    title_paint.setAntiAlias(True)
+    title_paint.setColor(Color.parseColor("#202124"))
+    title_paint.setTextSize(30.0)
+    title_paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+
+    label_paint = Paint()
+    label_paint.setAntiAlias(True)
+    label_paint.setColor(Color.parseColor("#202124"))
+    label_paint.setTextSize(24.0)
+
+    fill_paint = Paint()
+    fill_paint.setAntiAlias(True)
+
+    stroke_paint = Paint()
+    stroke_paint.setAntiAlias(True)
+    stroke_paint.setColor(Color.BLACK)
+    stroke_paint.setStyle(Paint.Style.STROKE)
+    stroke_paint.setStrokeWidth(3.0)
+
+    tick_paint = Paint()
+    tick_paint.setColor(Color.BLACK)
+    tick_paint.setStrokeWidth(2.0)
+
+    for row_index, (group, interval_index, start, end) in enumerate(rows):
+        top = 35 + row_index * 125
+        canvas.drawText(
+            f"Інтервал {interval_index}",
+            float(left), float(top), title_paint
+        )
+
+        bar_top = float(top + 12)
+        bar_bottom = bar_top + 34.0
+
+        boundaries = [start]
+        next_boundary = ((start // 30) + 1) * 30
+        while next_boundary < end:
+            boundaries.append(next_boundary)
+            next_boundary += 30
+        boundaries.append(end)
+
+        for segment_start, segment_end in zip(boundaries, boundaries[1:]):
+            x1 = left + (segment_start - start) * px_per_hour / 60.0
+            x2 = left + (segment_end - start) * px_per_hour / 60.0
+            color = _timeline_color(segment_start, segment_end, date_value, now)
+            fill_paint.setColor(Color.parseColor(color))
+            canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, fill_paint)
+            canvas.drawRect(float(x1), bar_top, float(x2), bar_bottom, stroke_paint)
+
+        label_y = bar_bottom + 30.0
+        for boundary in boundaries:
+            x = left + (boundary - start) * px_per_hour / 60.0
+            canvas.drawLine(float(x), bar_bottom, float(x), bar_bottom + 8.0, tick_paint)
+            label = _format_clock(boundary)
+            text_width = label_paint.measureText(label)
+            label_x = x - text_width / 2.0
+            if boundary == start:
+                label_x = x
+            elif boundary == end:
+                label_x = x - text_width
+            canvas.drawText(label, float(label_x), float(label_y), label_paint)
+
+    stream = FileOutputStream(str(output_path))
+    try:
+        if not bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream):
+            raise IOError("Не вдалося створити PNG")
+        stream.flush()
+    finally:
+        stream.close()
+        bitmap.recycle()
+
+    return str(output_path)
+
+
 def _schedule_signature(schedule):
     return hashlib.sha256(_norm("|".join(f"{k}:{v}" for k, v in sorted(schedule.items()))).encode("utf-8")).hexdigest()
 
@@ -157,17 +301,31 @@ class Monitor:
         self.last_source = _load(FILES["last_source"], {})
         self.last_schedule = _load(FILES["last_schedule"], {})
         self.daily_messages = _load(FILES["daily"], {})
+        self.timeline_messages = _load(FILES["timelines"], [])
         self.last_pinned = _load(FILES["last_pinned"], {"id": 0}).get("id", 0)
         self._locks = {}
         self._process_locks = {}
 
-    async def _destination_contains(self, text):
+    async def _destination_find(self, text):
         wanted = _norm(text)
         # Read destination history with the user's account, not the bot.
         async for message in self.user.iter_messages(self.target_entity, limit=100):
             if message.message and _norm(message.message) == wanted:
-                return True
-        return False
+                return int(message.id)
+        return None
+
+    async def _destination_contains(self, text):
+        return await self._destination_find(text) is not None
+
+    async def _send_timeline_photo(self, caption, schedule, date_value):
+        image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
+        _render_timeline(date_value.strftime("%d.%m.%Y"), schedule, image_path)
+        sent = await self.bot.send_file(
+            self.bot_target_entity,
+            str(image_path),
+            caption=caption,
+        )
+        return int(sent.id)
 
     async def _send_failover(self, source_chat_id, source_message_id, outgoing):
         lock_key = f"{source_chat_id}:{source_message_id}"
@@ -185,9 +343,22 @@ class Monitor:
                 sent_ids.append(sent.id)
             return sent_ids
 
+    async def _send_timeline_failover(self, source_chat_id, source_message_id, caption, schedule, date_value):
+        lock_key = f"{source_chat_id}:{source_message_id}"
+        lock = self._locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            if self.role == 1:
+                await asyncio.sleep(self.backup_delay)
+            existing_id = await self._destination_find(caption)
+            if existing_id is not None:
+                return existing_id
+            return await self._send_timeline_photo(caption, schedule, date_value)
+
     async def _send_source_post(self, message, chat_name, text, emergency=False):
-        outgoing = []
-        if not emergency:
+        if emergency:
+            outgoing = [f"👻КАНАЛ👽 {chat_name}\\n\\n{text}"]
+            await self._send_failover(message.chat_id, message.id, outgoing)
+        else:
             date_value = _date_from_text(text)
             if not date_value:
                 _status("Пропуск: у повідомленні не знайдено дату")
@@ -196,30 +367,56 @@ class Monitor:
             if not schedule:
                 _status(f"Пропуск: не знайдено розклад груп: {', '.join(self.groups)}")
                 return
+            if not any(_parse_intervals(value) for value in schedule.values()):
+                _status("Пропуск: не знайдено часові інтервали")
+                return
+
             signature = _schedule_signature(schedule)
-            # Suppress only an immediately repeated identical schedule. If a
-            # different schedule appeared in between, the old one may pass again.
+            # Suppress only an immediately repeated identical schedule.
             if self.last_schedule.get("signature") == signature:
                 _status(f"Пропуск: розклад груп {', '.join(self.groups)} повторює попередній")
                 return
-            weekday = WEEKDAYS_UA[date_value.weekday()]
-            short_lines = ["🇺🇦НАША ГРУПА🔱", f"{weekday}, {date_value.strftime('%d.%m.%Y')}"]
-            short_lines.extend(f"Група {group}: {', '.join(part.strip() for part in re.split(r'[,;\n]+', value) if part.strip())}" for group, value in schedule.items())
-            outgoing.append("\n".join(short_lines))
-        else:
-            outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
 
-        sent_ids = await self._send_failover(message.chat_id, message.id, outgoing)
-        if not emergency:
-            self.last_schedule = {"signature": signature, "date": date_value.strftime("%d.%m.%Y")}
+            weekday = WEEKDAYS_UA[date_value.weekday()]
+            short_lines = [
+                "🇺🇦НАША ГРУПА🔱",
+                f"{weekday}, {date_value.strftime('%d.%m.%Y')}",
+            ]
+            short_lines.extend(
+                f"Група {group}: {', '.join(part.strip() for part in re.split(r'[,;\\n]+', value) if part.strip())}"
+                for group, value in schedule.items()
+            )
+            caption = "\\n".join(short_lines)
+
+            message_id = await self._send_timeline_failover(
+                message.chat_id, message.id, caption, schedule, date_value
+            )
+
+            if message_id is not None:
+                day_key = date_value.strftime("%d.%m.%Y")
+                self.daily_messages[day_key] = int(message_id)
+                _save(FILES["daily"], self.daily_messages)
+
+                record = {
+                    "id": int(message_id),
+                    "date": day_key,
+                    "schedule": schedule,
+                }
+                self.timeline_messages = [
+                    item for item in self.timeline_messages
+                    if int(item.get("id", 0)) != int(message_id)
+                ]
+                self.timeline_messages.append(record)
+                _save(FILES["timelines"], self.timeline_messages)
+
+            self.last_schedule = {
+                "signature": signature,
+                "date": date_value.strftime("%d.%m.%Y"),
+            }
             _save(FILES["last_schedule"], self.last_schedule)
+
         self.last_source[str(message.chat_id)] = text
         _save(FILES["last_source"], self.last_source)
-        if not emergency and len(outgoing) > 1 and len(sent_ids) > 1 and sent_ids[1] is not None:
-            # Only the device that actually published the short message owns its pin update.
-            day_key = date_value.strftime("%d.%m.%Y")
-            self.daily_messages[day_key] = int(sent_ids[1])
-            _save(FILES["daily"], self.daily_messages)
 
     async def process_message(self, message, chat_name):
         text = message.message or ""
@@ -265,6 +462,29 @@ class Monitor:
                 _status(f"Помилка опитування: {exc}")
             await asyncio.sleep(30)
 
+
+    async def _update_timeline_images(self):
+        while not _stop_event.is_set():
+            for record in list(self.timeline_messages):
+                try:
+                    message_id = int(record["id"])
+                    date_text = str(record["date"])
+                    schedule = record["schedule"]
+                    weekday = WEEKDAYS_UA[datetime.strptime(date_text, "%d.%m.%Y").date().weekday()]
+                    lines = ["🇺🇦НАША ГРУПА🔱", f"{weekday}, {date_text}"]
+                    for group, value in schedule.items():
+                        intervals = ", ".join(part.strip() for part in re.split(r"[,;\n]+", value) if part.strip())
+                        lines.append(f"Група {group}: {intervals}")
+                    caption = "\n".join(lines)
+                    image_path = DATA_DIR / f"timeline_{message_id}.png"
+                    _render_timeline(date_text, schedule, image_path)
+                    await self.bot.edit_message(
+                        self.bot_target_entity, message_id, caption, file=str(image_path)
+                    )
+                except Exception as exc:
+                    _status(f"Не вдалося оновити шкалу {record.get('id')}: {exc}")
+            await asyncio.sleep(1800)
+
     async def _pin_daily_message(self):
         while not _stop_event.is_set():
             try:
@@ -291,6 +511,7 @@ class Monitor:
         _active_monitor = self
         poll_task = None
         pin_task = None
+        timeline_task = None
         try:
             _status('Діагностика: підключаю Telegram-акаунт')
             await self.user.connect()
@@ -327,12 +548,13 @@ class Monitor:
 
             poll_task = asyncio.create_task(self._poll_sources())
             pin_task = asyncio.create_task(self._pin_daily_message())
+            timeline_task = asyncio.create_task(self._update_timeline_images())
             _status("Моніторинг працює")
             await self.user.run_until_disconnected()
         finally:
             if _stop_event is not None:
                 _stop_event.set()
-            tasks = [task for task in (poll_task, pin_task) if task is not None]
+            tasks = [task for task in (poll_task, pin_task, timeline_task) if task is not None]
             for task in tasks:
                 task.cancel()
             if tasks:
