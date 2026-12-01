@@ -20,12 +20,18 @@ class MonitorService : Service() {
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
+        @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var instance: MonitorService? = null
 
         @JvmStatic
+        fun currentStatus(): String = lastStatus
+
+        @JvmStatic
         fun updateStatus(message: String) {
+            lastStatus = message
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(message)
+                MainActivity.updateMonitorStatus(message)
             }
         }
     }

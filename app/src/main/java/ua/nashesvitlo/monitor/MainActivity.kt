@@ -6,11 +6,46 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
 
 class MainActivity : Activity() {
+    companion object {
+        @Volatile private var activeInstance: MainActivity? = null
+
+        @JvmStatic
+        fun updateMonitorStatus(message: String) {
+            Handler(Looper.getMainLooper()).post {
+                activeInstance?.showMonitorStatus(message)
+            }
+        }
+    }
+
+    private fun showMonitorStatus(message: String) {
+        if (!::status.isInitialized) return
+        status.text = "●  $message"
+        status.setTextColor(
+            if (message.contains("помил", true)) 0xFFFF5555.toInt()
+            else green
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeInstance = this
+        if (::status.isInitialized) {
+            showMonitorStatus(MonitorService.currentStatus())
+        }
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+
     private val bg = 0xFF101512.toInt()
     private val panel = 0xFF1B241E.toInt()
     private val green = 0xFF28C76F.toInt()
@@ -136,8 +171,7 @@ class MainActivity : Activity() {
                     putExtra(MonitorService.EXTRA_GROUPS, config.groups)
                 }
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-                status.text = "●  Запускається моніторинг Telegram"
-                status.setTextColor(0xFFFFC857.toInt())
+                MonitorService.updateStatus("Запускається моніторинг Telegram")
             }
         }
         content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
@@ -146,8 +180,7 @@ class MainActivity : Activity() {
             text = "ЗУПИНИТИ"
             setOnClickListener {
                 stopService(Intent(this@MainActivity, MonitorService::class.java))
-                status.text = "●  Моніторинг зупинено"
-                status.setTextColor(0xFFFFC857.toInt())
+                MonitorService.updateStatus("Моніторинг зупинено")
             }
         }
         content.addView(stop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
