@@ -9,8 +9,8 @@ import com.chaquo.python.Python
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MonitorService : Service() {
-    companion object { const val TAG = "NasheMonitor" }
     companion object {
+        const val TAG = "NasheMonitor"
         const val ACTION_START = "ua.nashesvitlo.monitor.START"
         const val ACTION_STOP = "ua.nashesvitlo.monitor.STOP"
         const val EXTRA_ROLE = "role"
