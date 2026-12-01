@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -460,6 +461,7 @@ class Monitor:
                         _save(FILES["last_ids"], self.last_ids)
             except Exception as exc:
                 _status(f"Помилка опитування ({type(exc).__name__}): {exc!r}")
+                (DATA_DIR / "monitor_error.log").write_text(traceback.format_exc(), encoding="utf-8")
             await asyncio.sleep(30)
 
 
