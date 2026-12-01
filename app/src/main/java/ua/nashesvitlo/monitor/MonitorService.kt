@@ -4,10 +4,12 @@ import android.app.*
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import com.chaquo.python.Python
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MonitorService : Service() {
+    companion object { const val TAG = "NasheMonitor" }
     companion object {
         const val ACTION_START = "ua.nashesvitlo.monitor.START"
         const val ACTION_STOP = "ua.nashesvitlo.monitor.STOP"
@@ -23,6 +25,7 @@ class MonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Log.i(TAG, "onCreate: сервіс створено")
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "Стан моніторингу", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -30,6 +33,7 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.i(TAG, "onStartCommand: action=${intent?.action}, startId=$startId")
         if (intent?.action == ACTION_STOP) {
             stopMonitorAndSelf()
             return START_NOT_STICKY
@@ -41,18 +45,21 @@ class MonitorService : Service() {
         startForeground(NOTIFICATION_ID, notification("Перевірка авторизації Telegram · групи: $groups"))
 
         if (running.compareAndSet(false, true)) {
-            monitorThread = Thread({ runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
+            monitorThread = Thread({ Log.i(TAG, "Потік моніторингу запущено"); runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
         }
         return START_STICKY
     }
 
     private fun runMonitor(role: Int, delay: Long, groupsText: String) {
+        Log.i(TAG, "Перевірка налаштувань і Telegram")
         try {
             val credentials = CredentialsStore.load(this)
                 ?: throw IllegalStateException("Спочатку збережи Telegram-дані в розділі авторизації.")
             val apiId = credentials.apiId.toLongOrNull()
                 ?: throw IllegalStateException("API ID має бути числом.")
+            Log.i(TAG, "Дані облікового запису прочитані; перевіряю авторизацію")
             val authorized = TelegramRuntime.isUserAuthorized(apiId, credentials.apiHash)
+            Log.i(TAG, "Результат авторизації: $authorized")
             if (!authorized) throw IllegalStateException("Telegram-акаунт не авторизований. Отримай код і заверши вхід.")
 
             val settings = SettingsStore.load(this)
@@ -66,6 +73,7 @@ class MonitorService : Service() {
                 sources, settings.targetChannel, role, delay, groups
             )
         } catch (e: Exception) {
+            Log.e(TAG, "ПОМИЛКА MONITOR SERVICE", e)
             updateNotification("Помилка: ${e.message ?: e.javaClass.simpleName}")
             running.set(false)
             stopForeground(false)
@@ -103,6 +111,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "onDestroy: сервіс зупиняється")
         stopMonitorAndSelfIfRunning()
         super.onDestroy()
     }
