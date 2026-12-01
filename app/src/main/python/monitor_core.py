@@ -198,7 +198,9 @@ def _render_timeline(date_text, schedule, output_path):
 
     bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     canvas = Canvas(bitmap)
-    canvas.drawColor(Color.WHITE)
+    background_paint = Paint()
+    background_paint.setColor(Color.WHITE)
+    canvas.drawPaint(background_paint)
 
     title_paint = Paint()
     title_paint.setAntiAlias(True)
