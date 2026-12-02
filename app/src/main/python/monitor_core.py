@@ -148,23 +148,32 @@ def _is_emergency_cancel(text):
 
 def _extract_group_schedule(text, groups):
     result = {}
+    lines = (text or "").splitlines()
     for group in groups:
-        # Accepts e.g. "Група 51: 14:00–18:00" and "51 група ...".
-        patterns = [
-            rf"(?:група|групи)\s*{re.escape(group)}(?![\d.])\s*[:：\-]?\s*([^\n\r]+)",
-            rf"(?<![\d.]){re.escape(group)}(?![\d.])\s*(?:група|групи)\s*[:：\-]?\s*([^\n\r]+)",
-        ]
-        for pattern in patterns:
-            match = re.search(pattern, text or "", flags=re.IGNORECASE)
-            if match:
-                value = match.group(1).strip(" \t:：-–—")
-                # Stop at another group heading if several groups share a line.
-                value = re.split(r"\s+(?=(?:група|групи)\s*\d+)", value, maxsplit=1, flags=re.IGNORECASE)[0]
-                if value:
-                    result[group] = value
+        escaped = re.escape(str(group))
+        pattern = re.compile(
+            rf"^\s*(?:група|групи)\s*{escaped}(?![\d.])\s*[:：]?\s*$",
+            re.I
+        )
+        for index, line in enumerate(lines):
+            if not pattern.match(line):
+                continue
+            parts = []
+            for following in lines[index + 1:]:
+                if re.match(r"^\s*(?:група|групи)\s*\d+", following, re.I):
+                    break
+                if not following.strip():
+                    continue
+                if re.search(r"\d{1,2}(?::[0-5]\d)?\s*[–—-]\s*\d{1,2}", following):
+                    parts.append(following.strip())
+                elif parts:
+                    break
+            if parts:
+                value = " ".join(parts)
+                if _parse_intervals(value):
+                    result[str(group)] = value
                     break
     return result
-
 
 
 def _parse_intervals(value):
@@ -369,7 +378,12 @@ class Monitor:
 
     async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
-        _render_timeline(date_value.strftime("%d.%m.%Y"), schedule, image_path, self.emergency_active)
+        _render_timeline(
+            date_value.strftime("%d.%m.%Y"),
+            schedule,
+            image_path,
+            self.emergency_active
+        )
 
         if text_message_id is None:
             text_sent = await self.bot.send_message(
@@ -380,6 +394,7 @@ class Monitor:
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path),
+            reply_to=text_message_id
         )
         return int(text_message_id), int(photo_sent.id)
 
@@ -402,24 +417,63 @@ class Monitor:
     async def _send_timeline_failover(self, source_chat_id, source_message_id, caption, schedule, date_value):
         lock_key = f"{source_chat_id}:{source_message_id}"
         lock = self._locks.setdefault(lock_key, asyncio.Lock())
+
         async with lock:
             if self.role == 1:
                 await asyncio.sleep(self.backup_delay)
 
             existing_id = await self._destination_find(caption)
-            if existing_id is not None:
-                async for photo in self.bot.iter_messages(
-                    self.bot_target_entity, min_id=existing_id, limit=10
-                ):
-                    if photo.id == existing_id + 1 and photo.photo:
-                        return existing_id, int(photo.id)
-
+            if existing_id is None:
                 return await self._send_timeline_photo(
-                    caption, schedule, date_value, existing_id
+                    caption, schedule, date_value
                 )
 
+            next_message = None
+            async for message in self.bot.iter_messages(
+                self.bot_target_entity,
+                min_id=existing_id,
+                reverse=True,
+                limit=10
+            ):
+                if not getattr(message, "photo", None):
+                    continue
+
+                reply = getattr(message, "reply_to", None)
+                reply_id = getattr(reply, "reply_to_msg_id", None)
+
+                if reply_id == existing_id or (
+                    message.id == existing_id + 1 and reply_id is None
+                ):
+                    next_message = message
+                    break
+
+            image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
+            _render_timeline(
+                date_value.strftime("%d.%m.%Y"),
+                schedule,
+                image_path,
+                self.emergency_active
+            )
+
+            if next_message is not None:
+                try:
+                    await self.bot.edit_message(
+                        self.bot_target_entity,
+                        int(next_message.id),
+                        file=str(image_path)
+                    )
+                except Exception as exc:
+                    if type(exc).__name__ != "MessageNotModifiedError":
+                        raise
+
+                return int(existing_id), int(next_message.id)
+
+            _status(
+                f"Розклад {existing_id}: фото поруч не знайдено, "
+                "надсилаю фото як відповідь на текст"
+            )
             return await self._send_timeline_photo(
-                caption, schedule, date_value
+                caption, schedule, date_value, existing_id
             )
 
     async def _send_source_post(self, message, chat_name, text, emergency=False):
@@ -574,9 +628,6 @@ class Monitor:
 
 
     async def _refresh_timeline_images(self):
-        if self._timeline_refresh_lock.locked():
-            _status("Оновлення шкал пропущено: попередній цикл ще працює")
-            return
         async with self._timeline_refresh_lock:
             await self._refresh_timeline_images_locked()
 
@@ -587,98 +638,173 @@ class Monitor:
             if not record.get("photo_id"):
                 continue
 
-            old_photo_id = int(record["photo_id"])
-            text_message_id = int(record.get("text_id", record["id"]))
-            date_text = str(record["date"])
-            schedule = record["schedule"]
-            image_path = DATA_DIR / f"timeline_{old_photo_id}.png"
+            photo_id = int(record["photo_id"])
+            text_id = int(record.get("text_id", record["id"]))
+            image_path = DATA_DIR / f"timeline_{photo_id}.png"
 
-            while not _stop_event.is_set():
+            try:
+                photo_message = await self.bot.get_messages(
+                    self.bot_target_entity, ids=photo_id
+                )
+                if not photo_message or not getattr(photo_message, "photo", None):
+                    _status(
+                        f"Шкалу {text_id}: фото {photo_id} не знайдено. "
+                        "Нове окреме фото не створюю."
+                    )
+                    continue
+
+                _render_timeline(
+                    str(record["date"]),
+                    record["schedule"],
+                    image_path,
+                    self.emergency_active
+                )
+
+                for attempt in range(3):
+                    try:
+                        await self.bot.edit_message(
+                            self.bot_target_entity,
+                            photo_id,
+                            file=str(image_path)
+                        )
+                        _status(
+                            f"Шкалу {text_id}: фото {photo_id} замінено на місці"
+                        )
+                        break
+                    except Exception as exc:
+                        if type(exc).__name__ == "MessageNotModifiedError":
+                            _status(
+                                f"Шкалу {text_id}: фото {photo_id} вже актуальне"
+                            )
+                            break
+                        if type(exc).__name__ == "MessageIdInvalidError":
+                            _status(
+                                f"Шкалу {text_id}: фото {photo_id} більше недоступне"
+                            )
+                            break
+                        if attempt == 2:
+                            _status(
+                                f"Помилка оновлення шкали {text_id}: "
+                                f"{type(exc).__name__}: {exc}"
+                            )
+                        else:
+                            await asyncio.sleep(5)
+
+            except Exception as exc:
+                _status(
+                    f"Помилка перевірки фото шкали {text_id}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+    async def _sync_timeline_history(self):
+        _status("Синхронізація: сканую історію цільового каналу")
+        saved_records = {
+            int(item.get("text_id", item.get("id", 0))): item
+            for item in self.timeline_messages
+            if item.get("text_id", item.get("id"))
+        }
+        messages = [
+            message async for message in self.user.iter_messages(
+                self.target_entity, limit=5000
+            )
+        ]
+        messages.reverse()
+        photos_by_reply = {}
+        for candidate in messages:
+            if not getattr(candidate, "photo", None):
+                continue
+            reply = getattr(candidate, "reply_to", None)
+            reply_id = getattr(reply, "reply_to_msg_id", None)
+            if reply_id is not None:
+                photos_by_reply[int(reply_id)] = int(candidate.id)
+
+        records = []
+        for index, message in enumerate(messages):
+            if _stop_event.is_set():
+                return
+            text = message.message or ""
+            if "🇺🇦НАША ГРУПА🔱" not in text:
+                continue
+            date_value = _date_from_text(text)
+            if not date_value:
+                continue
+            schedule = _extract_group_schedule(text, self.groups)
+            if not schedule or not any(
+                _parse_intervals(value) for value in schedule.values()
+            ):
+                continue
+
+            text_id = int(message.id)
+            saved = saved_records.get(text_id, {})
+            photo_id = photos_by_reply.get(text_id)
+
+            if photo_id is None and saved.get("photo_id"):
+                saved_photo_id = int(saved["photo_id"])
+                saved_photo = next(
+                    (
+                        item for item in messages
+                        if int(item.id) == saved_photo_id
+                    ),
+                    None
+                )
+                if saved_photo is None:
+                    try:
+                        saved_photo = await self.user.get_messages(
+                            self.target_entity, ids=saved_photo_id
+                        )
+                    except Exception as exc:
+                        _status(
+                            f"Не вдалося перевірити фото {saved_photo_id}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                if saved_photo and getattr(saved_photo, "photo", None):
+                    photo_id = saved_photo_id
+
+            if photo_id is None and index + 1 < len(messages):
+                following = messages[index + 1]
+                if (
+                    getattr(following, "photo", None)
+                    and int(following.id) == text_id + 1
+                ):
+                    reply = getattr(following, "reply_to", None)
+                    reply_id = getattr(reply, "reply_to_msg_id", None)
+                    if reply_id is None or int(reply_id) == text_id:
+                        photo_id = int(following.id)
+
+            if photo_id is None:
+                _status(
+                    f"Шкала {text_id}: фото відсутнє, "
+                    "створюю фото-відповідь на текст"
+                )
                 try:
-                    _render_timeline(
-                        date_text, schedule, image_path, self.emergency_active
+                    _, photo_id = await self._send_timeline_photo(
+                        text, schedule, date_value, text_id
                     )
-                    await self.bot.edit_message(
-                        self.bot_target_entity,
-                        old_photo_id,
-                        file=str(image_path),
-                    )
-                    _status(
-                        f"Шкалу {text_message_id}: оновлено фото {old_photo_id}"
-                    )
-                    break
                 except Exception as exc:
-                    if type(exc).__name__ != "MessageIdInvalidError":
-                        _status(
-                            f"Помилка оновлення шкали {text_message_id}: "
-                            f"{type(exc).__name__}: {exc}. Повтор через 10 секунд"
-                        )
-                        await asyncio.sleep(10)
-                        continue
-
                     _status(
-                        f"Шкалу {text_message_id}: старе фото недійсне, "
-                        "створюю заміну"
+                        f"Не вдалося відновити фото шкали {text_id}: "
+                        f"{type(exc).__name__}: {exc}"
                     )
 
-                    new_photo_id = None
-                    while not _stop_event.is_set() and new_photo_id is None:
-                        try:
-                            photo_sent = await self.bot.send_file(
-                                self.bot_target_entity,
-                                str(image_path),
-                            )
-                            new_photo_id = int(photo_sent.id)
-                            _status(
-                                f"Нове фото шкали надіслано: {new_photo_id}. "
-                                f"Видаляю старе фото {old_photo_id}"
-                            )
-                        except Exception as send_exc:
-                            _status(
-                                f"Не вдалося надіслати нове фото: "
-                                f"{type(send_exc).__name__}: {send_exc}. "
-                                "Повтор через 10 секунд"
-                            )
-                            await asyncio.sleep(10)
+            records.append({
+                "id": text_id,
+                "text_id": text_id,
+                "photo_id": int(photo_id) if photo_id else None,
+                "date": date_value.strftime("%d.%m.%Y"),
+                "schedule": schedule,
+            })
 
-                    deleted = False
-                    while not _stop_event.is_set() and not deleted:
-                        try:
-                            await self.bot.delete_messages(
-                                self.bot_target_entity,
-                                old_photo_id,
-                            )
-                            old_message = await self.bot.get_messages(
-                                self.bot_target_entity,
-                                ids=old_photo_id,
-                            )
-                            if not old_message or not getattr(
-                                old_message, "photo", None
-                            ):
-                                deleted = True
-                                break
+        for text_id, saved in saved_records.items():
+            if not any(int(item["text_id"]) == text_id for item in records):
+                records.append(saved)
 
-                            _status(
-                                f"Старе фото {old_photo_id} ще є в каналі. "
-                                "Повторне видалення через 10 секунд"
-                            )
-                        except Exception as delete_exc:
-                            _status(
-                                f"Не вдалося видалити старе фото {old_photo_id}: "
-                                f"{type(delete_exc).__name__}: {delete_exc}. "
-                                "Повтор через 10 секунд"
-                            )
-                        await asyncio.sleep(10)
-
-                    if deleted:
-                        record["photo_id"] = new_photo_id
-                        _save(FILES["timelines"], self.timeline_messages)
-                        _status(
-                            f"Шкалу {text_message_id}: старе фото "
-                            f"{old_photo_id} видалено, нове фото "
-                            f"{new_photo_id} збережено"
-                        )
-                    break
+        records.sort(key=lambda item: int(item.get("text_id", item["id"])))
+        self.timeline_messages = records
+        _save(FILES["timelines"], self.timeline_messages)
+        _status(
+            f"Синхронізація історії завершена: "
+            f"знайдено розкладів {len(records)}"
+        )
 
     async def _update_timeline_images(self):
         while not _stop_event.is_set():
@@ -737,6 +863,42 @@ class Monitor:
                 _status(f"Помилка закріплення: {exc}")
             await asyncio.sleep(20)
 
+    async def _restore_emergency_state(self):
+        latest_event = None
+
+        for entity in self.source_entities:
+            try:
+                async for message in self.user.iter_messages(entity, limit=500):
+                    text = getattr(message, "message", "") or ""
+                    if _is_emergency_cancel(text):
+                        state = False
+                    elif _is_emergency(text):
+                        state = True
+                    else:
+                        continue
+
+                    event_time = message.date.timestamp()
+                    if latest_event is None or event_time > latest_event[0]:
+                        latest_event = (event_time, state, message.id)
+                    break
+            except Exception as exc:
+                _status(f"Помилка перевірки екстреного стану: {exc}")
+
+        if latest_event is None:
+            _status(
+                f"Екстрений стан без змін: "
+                f"{'АКТИВНИЙ' if self.emergency_active else 'НЕАКТИВНИЙ'}"
+            )
+            return
+
+        self.emergency_active = latest_event[1]
+        _save(FILES["emergency"], self.emergency_active)
+        _status(
+            f"Екстрений стан відновлено: "
+            f"{'АКТИВНИЙ' if self.emergency_active else 'НЕАКТИВНИЙ'}; "
+            f"повідомлення джерела {latest_event[2]}"
+        )
+
     async def run(self):
         global _stop_event, _active_loop, _active_monitor
         _stop_event = asyncio.Event()
@@ -758,8 +920,6 @@ class Monitor:
             _status('Діагностика: шукаю цільовий канал')
             self.target_entity = await self.user.get_entity(self.target)
             self.bot_target_entity = await self.bot.get_entity(self.target)
-            if self.emergency_active and self.emergency_pin:
-                await self._pin_message(self.emergency_pin)
             _status('Діагностика: цільовий канал знайдено')
             _status('Діагностика: перевіряю збережені фото шкал')
             for record in list(self.timeline_messages)[-30:]:
@@ -790,6 +950,13 @@ class Monitor:
             _status('Діагностика: шукаю канали-джерела')
             self.source_entities = [await self.user.get_entity(item) for item in self.sources]
             _status(f'Діагностика: знайдено джерел: {len(self.source_entities)}')
+            await self._restore_emergency_state()
+            if self.emergency_active and self.emergency_pin:
+                await self._pin_message(self.emergency_pin)
+            await self._sync_timeline_history()
+            _status("Синхронізація: оновлюю фотографії шкал після запуску")
+            await self._refresh_timeline_images()
+            _status("Синхронізація: перевірку збережених шкал завершено")
             _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
 
             # Register live handlers and poll missed messages every 30 seconds.
