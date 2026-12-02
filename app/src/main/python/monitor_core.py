@@ -953,8 +953,8 @@ class Monitor:
             await self._restore_emergency_state()
             if self.emergency_active and self.emergency_pin:
                 await self._pin_message(self.emergency_pin)
-            await self._sync_timeline_history()
-            _status("Синхронізація: оновлюю фотографії шкал після запуску")
+            _status("Синхронізацію всієї історії пропущено")
+            _status("Синхронізація: оновлюю фотографії збережених шкал")
             await self._refresh_timeline_images()
             _status("Синхронізація: перевірку збережених шкал завершено")
             _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
