@@ -206,7 +206,7 @@ def _timeline_color(segment_start, segment_end, date_value, now, emergency_activ
     if segment_end <= current_half_hour:
         return "#20B2AA"
     if segment_start <= current < segment_end:
-        return "#FF9999" if emergency_active else "#8A2BE2"
+        return "#8A2BE2"
     return "#FF9999"
 
 
