@@ -602,29 +602,65 @@ class Monitor:
             _save(FILES["processed"], self.processed)
 
     async def _poll_sources(self):
+        retry_delay = 5
+        was_disconnected = False
+
         while not _stop_event.is_set():
             try:
+                if not self.user.is_connected():
+                    _status("Втрачено з'єднання Telegram-акаунта. Перепідключення...")
+                    await asyncio.wait_for(self.user.connect(), timeout=20)
+                    if not await self.user.is_user_authorized():
+                        raise RuntimeError("Telegram-акаунт не авторизований")
+
+                if not self.bot.is_connected():
+                    _status("Перепідключення Telegram-бота...")
+                    await asyncio.wait_for(self.bot.connect(), timeout=20)
+                    if not await self.bot.is_user_authorized():
+                        await asyncio.wait_for(
+                            self.bot.start(bot_token=self.bot_token), timeout=30
+                        )
+
+                if was_disconnected:
+                    _status("З'єднання з Telegram відновлено")
+                    was_disconnected = False
+
                 for entity in self.source_entities:
                     chat_id = str(entity.id)
                     last_id = int(self.last_ids.get(chat_id, 0))
                     newest = None
-                    async for message in self.user.iter_messages(entity, limit=30, min_id=last_id):
+
+                    async for message in self.user.iter_messages(
+                        entity, limit=30, min_id=last_id
+                    ):
                         if newest is None or message.id > newest:
                             newest = message.id
-                        await self.process_message(message, getattr(entity, "title", None) or getattr(entity, "username", None) or str(entity.id))
+                        await self.process_message(
+                            message,
+                            getattr(entity, "title", None)
+                            or getattr(entity, "username", None)
+                            or str(entity.id)
+                        )
+
                     if newest:
                         self.last_ids[chat_id] = max(last_id, newest)
                         _save(FILES["last_ids"], self.last_ids)
+
+                retry_delay = 5
+                await asyncio.sleep(30)
+
             except Exception as exc:
+                was_disconnected = True
                 details = traceback.format_exc()
                 (DATA_DIR / "monitor_error.log").write_text(
                     details, encoding="utf-8"
                 )
                 _status(
-                    f"Помилка опитування ({type(exc).__name__}): {exc!r}\n"
-                    f"{details[-3000:]}"
+                    f"Помилка опитування ({type(exc).__name__}): {exc!r}. "
+                    f"Повтор через {retry_delay} с."
                 )
-        await asyncio.sleep(30)
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
 
 
     async def _refresh_timeline_images(self):

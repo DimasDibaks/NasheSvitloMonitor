@@ -52,6 +52,7 @@ class MonitorService : Service() {
 
     private val running = AtomicBoolean(false)
     @Volatile private var monitorThread: Thread? = null
+    @Volatile private var notificationState = "Моніторинг не працює"
 
     override fun onCreate() {
         super.onCreate()
@@ -73,7 +74,7 @@ class MonitorService : Service() {
         val role = intent?.getIntExtra(EXTRA_ROLE, config.role) ?: config.role
         val delay = intent?.getLongExtra(EXTRA_DELAY, config.backupDelaySeconds) ?: config.backupDelaySeconds
         val groups = intent?.getStringExtra(EXTRA_GROUPS) ?: config.groups
-        startForeground(NOTIFICATION_ID, notification("Перевірка авторизації Telegram · групи: $groups"))
+        startForeground(NOTIFICATION_ID, notification(notificationState))
 
         if (running.compareAndSet(false, true)) {
             monitorThread = Thread({ Log.i(TAG, "Потік моніторингу запущено"); runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
@@ -138,7 +139,25 @@ class MonitorService : Service() {
     }
 
     private fun updateNotification(message: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+        val value = message.lowercase()
+        when {
+            value.contains("моніторинг працює") ||
+                value.contains("з'єднання з telegram відновлено") -> {
+                notificationState = "Моніторинг працює"
+            }
+            value.contains("connectionerror") ||
+                value.contains("disconnected") ||
+                value.contains("cannot send requests") ||
+                value.contains("network") ||
+                value.contains("socket") ||
+                value.contains("timeout") ||
+                value.contains("connection reset") ||
+                value.contains("connection refused") -> {
+                notificationState = "Інтернет відсутній — моніторинг не працює"
+            }
+        }
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, notification(notificationState))
     }
 
     override fun onDestroy() {
