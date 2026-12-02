@@ -48,7 +48,9 @@ jobs:
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-        run: gradle --no-daemon clean assembleDebug
+        run: |
+          gradle --no-daemon clean assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/NasheSvitloMonitor.apk
 
       - name: Remove signing key
         if: always()
@@ -58,5 +60,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NasheSvitloMonitor-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/NasheSvitloMonitor.apk
           if-no-files-found: error
