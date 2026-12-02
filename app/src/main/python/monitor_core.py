@@ -376,6 +376,12 @@ class Monitor:
     async def _destination_contains(self, text):
         return await self._destination_find(text) is not None
 
+    async def _destination_latest_text(self):
+        async for message in self.user.iter_messages(self.target_entity, limit=10):
+            if message.message and message.message.strip():
+                return message.message
+        return ""
+
     async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
         _render_timeline(
@@ -406,6 +412,15 @@ class Monitor:
                 await asyncio.sleep(self.backup_delay)
             sent_ids = []
             for text in outgoing:
+                if _is_emergency(text) and not _is_emergency_cancel(text):
+                    latest_text = await self._destination_latest_text()
+                    if not (
+                        _is_emergency_cancel(latest_text)
+                        or _parse_intervals(latest_text)
+                    ):
+                        _status("Пропуск: попереднє аварійне/екстрене застосування ще не скасоване")
+                        sent_ids.append(None)
+                        continue
                 # Check immediately before each send to reduce cross-device races.
                 if await self._destination_contains(text):
                     sent_ids.append(None)
