@@ -33,6 +33,7 @@ class MainActivity : Activity() {
             if (message.contains("помил", true)) 0xFFFF5555.toInt()
             else green
         )
+        if (::monitorToggle.isInitialized) updateMonitorToggle()
     }
 
     override fun onResume() {
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     private lateinit var loginCode: EditText
     private lateinit var twoFaPassword: EditText
     private lateinit var authStatus: TextView
+    private lateinit var monitorToggle: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,12 +81,10 @@ class MainActivity : Activity() {
         val saved = SettingsStore.load(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(20))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(bg)
         }
-        val scroll = ScrollView(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(content)
 
         content.addView(text("⚡  Nashe Svitlo Monitor", 25, 0xFFFFFFFF.toInt(), true))
         content.addView(text("Система резервного моніторингу · версія 1.0.0", 13, muted, false).apply { setPadding(0, dp(5), 0, dp(22)) })
@@ -102,28 +102,45 @@ class MainActivity : Activity() {
         }
         content.addView(card(role))
 
-        content.addView(section("ЗАТРИМКА РЕЗЕРВУВАННЯ, СЕКУНДИ"))
+        val delayContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        delayContainer.addView(section("ЗАТРИМКА РЕЗЕРВУВАННЯ, СЕКУНДИ"))
         delay = edit(if (saved.role == MonitorSettings.ROLE_BACKUP) saved.backupDelaySeconds.toString() else "0", "Наприклад, 10", android.text.InputType.TYPE_CLASS_NUMBER)
         delay.isEnabled = role.selectedItemPosition == MonitorSettings.ROLE_BACKUP
+        delayContainer.addView(card(delay))
+        delayContainer.visibility = if (role.selectedItemPosition == MonitorSettings.ROLE_BACKUP) android.view.View.VISIBLE else android.view.View.GONE
+        content.addView(delayContainer)
         role.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                delay.isEnabled = position == MonitorSettings.ROLE_BACKUP
-                if (position == MonitorSettings.ROLE_PRIMARY) delay.setText("0")
+                val backup = position == MonitorSettings.ROLE_BACKUP
+                delay.isEnabled = backup
+                delayContainer.visibility = if (backup) android.view.View.VISIBLE else android.view.View.GONE
+                if (!backup) delay.setText("0")
                 else if (delay.text.isNullOrBlank() || delay.text.toString() == "0") delay.setText("10")
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-        content.addView(card(delay))
 
-        content.addView(section("КАНАЛИ-ДЖЕРЕЛА (ПО ОДНОМУ НА РЯДОК)"))
+        val channelsContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         sources = edit(saved.sourceChannels, "@channel", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             minLines = 2; gravity = Gravity.TOP
         }
-        content.addView(card(sources))
-
-        content.addView(section("КАНАЛ ПРИЗНАЧЕННЯ"))
+        channelsContent.addView(section("КАНАЛИ-ДЖЕРЕЛА (ПО ОДНОМУ НА РЯДОК)"))
+        channelsContent.addView(card(sources))
         target = edit(saved.targetChannel, "https://t.me/channel", android.text.InputType.TYPE_CLASS_TEXT)
-        content.addView(card(target))
+        channelsContent.addView(section("КАНАЛ ПРИЗНАЧЕННЯ"))
+        channelsContent.addView(card(target))
+        val channelsToggle = section("▶  КАНАЛИ").apply {
+            textSize = 15f
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            setBackgroundColor(panel)
+            setOnClickListener {
+                val expanded = channelsContent.visibility == android.view.View.VISIBLE
+                channelsContent.visibility = if (expanded) android.view.View.GONE else android.view.View.VISIBLE
+                text = if (expanded) "▶  КАНАЛИ" else "▼  КАНАЛИ"
+            }
+        }
+        content.addView(card(channelsToggle))
+        content.addView(channelsContent)
 
         content.addView(section("ГРУПИ ДЛЯ МОНІТОРИНГУ"))
         groups = edit(saved.groups, "Наприклад: 51 або 51, 51.1, 39", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
@@ -132,69 +149,56 @@ class MainActivity : Activity() {
         content.addView(card(groups))
         content.addView(text("Вкажи номери груп через кому або з нового рядка. Можна залишити одну групу або додати декілька.", 12, muted, false).apply { setPadding(dp(2), dp(4), dp(2), dp(12)) })
 
-        content.addView(section("АВТОРИЗАЦІЯ TELEGRAM"))
+        val authContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         val credentials = CredentialsStore.load(this)
         apiId = edit(credentials?.apiId ?: "", "API ID", android.text.InputType.TYPE_CLASS_NUMBER)
         apiHash = edit(credentials?.apiHash ?: "", "API Hash", android.text.InputType.TYPE_CLASS_TEXT)
         phone = edit(credentials?.phone ?: "", "+380...", android.text.InputType.TYPE_CLASS_PHONE)
         botToken = edit(credentials?.botToken ?: "", "Токен бота", android.text.InputType.TYPE_CLASS_TEXT)
-        content.addView(card(apiId)); content.addView(card(apiHash)); content.addView(card(phone)); content.addView(card(botToken))
+        authContent.addView(card(apiId)); authContent.addView(card(apiHash)); authContent.addView(card(phone)); authContent.addView(card(botToken))
         val saveCredentials = Button(this).apply {
             text = "ЗБЕРЕГТИ TELEGRAM-ДАНІ"
             setOnClickListener { saveTelegramCredentials() }
         }
-        content.addView(saveCredentials, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        authContent.addView(saveCredentials, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         val requestCode = Button(this).apply {
             text = "ОТРИМАТИ КОД ВХОДУ"
             setOnClickListener { requestTelegramCode() }
         }
-        content.addView(requestCode, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        authContent.addView(requestCode, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         loginCode = edit("", "Код із Telegram", android.text.InputType.TYPE_CLASS_NUMBER)
         twoFaPassword = edit("", "Пароль 2FA (якщо Telegram попросить)", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        content.addView(card(loginCode)); content.addView(card(twoFaPassword))
+        authContent.addView(card(loginCode)); authContent.addView(card(twoFaPassword))
         val finishLogin = Button(this).apply {
             text = "ПІДТВЕРДИТИ ВХІД"
             setOnClickListener { completeTelegramLogin() }
         }
-        content.addView(finishLogin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        authContent.addView(finishLogin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         authStatus = text("Стан авторизації: не перевірено", 13, muted, false)
-        content.addView(authStatus.apply { setPadding(dp(2), dp(8), 0, dp(12)) })
-
-        content.addView(text("Кожен пристрій моніторитиме всі джерела. Резервний пристрій чекатиме заданий час і перевірятиме історію каналу призначення перед публікацією.", 13, muted, false).apply { setPadding(dp(2), dp(10), dp(2), dp(18)) })
+        authContent.addView(authStatus.apply { setPadding(dp(2), dp(8), 0, dp(12)) })
 
         val save = Button(this).apply {
             text = "ЗБЕРЕГТИ НАЛАШТУВАННЯ"
             setTextColor(0xFF07140C.toInt()); setBackgroundColor(green)
             setOnClickListener { saveSettings(saved.deviceId) }
         }
-        content.addView(save, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+        authContent.addView(save, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
 
-        val start = Button(this).apply {
-            text = "ЗАПУСТИТИ МОНІТОРИНГ"
-            setTextColor(0xFF07140C.toInt()); setBackgroundColor(green)
+        val authToggle = section("▶  АВТОРИЗАЦІЯ ТГ").apply {
+            textSize = 15f
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            setBackgroundColor(panel)
             setOnClickListener {
-                val config = saveSettings(saved.deviceId) ?: return@setOnClickListener
-                saveTelegramCredentials() ?: return@setOnClickListener
-                val intent = Intent(this@MainActivity, MonitorService::class.java).apply {
-                    action = MonitorService.ACTION_START
-                    putExtra(MonitorService.EXTRA_ROLE, config.role)
-                    putExtra(MonitorService.EXTRA_DELAY, config.backupDelaySeconds)
-                    putExtra(MonitorService.EXTRA_GROUPS, config.groups)
-                }
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-                MonitorService.updateStatus("Запускається моніторинг Telegram")
+                val expanded = authContent.visibility == android.view.View.VISIBLE
+                authContent.visibility = if (expanded) android.view.View.GONE else android.view.View.VISIBLE
+                text = if (expanded) "▶  АВТОРИЗАЦІЯ ТГ" else "▼  АВТОРИЗАЦІЯ ТГ"
             }
         }
-        content.addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+        content.addView(card(authToggle))
+        content.addView(authContent)
 
-        val stop = Button(this).apply {
-            text = "ЗУПИНИТИ"
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, MonitorService::class.java))
-                MonitorService.updateStatus("Моніторинг зупинено")
-            }
-        }
-        content.addView(stop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        content.addView(text("Кожен пристрій моніторитиме всі джерела. Резервний пристрій чекатиме заданий час і перевірятиме історію каналу призначення перед публікацією.", 13, muted, false).apply { setPadding(dp(2), dp(10), dp(2), dp(18)) })
+
         val copyDiagnostics = Button(this).apply {
             text = "СКОПІЮВАТИ ДІАГНОСТИКУ"
             setOnClickListener {
@@ -207,14 +211,47 @@ class MainActivity : Activity() {
         content.addView(copyDiagnostics, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
 
         listOf(
-            saveCredentials, requestCode, finishLogin,
-            save, start, stop, copyDiagnostics
+            saveCredentials, requestCode, finishLogin, copyDiagnostics
         ).forEach { outlineButton(it) }
 
         content.addView(section("ВАЖЛИВО"))
         content.addView(text("Telegram-дані зберігаються зашифрованими ключем Android Keystore. Код входу та пароль 2FA використовуються лише для авторизації й не зберігаються в налаштуваннях.", 13, muted, false))
-        root.addView(scroll)
+
+        monitorToggle = Button(this).apply {
+            setOnClickListener {
+                if (MonitorService.isRunning()) {
+                    stopService(Intent(this@MainActivity, MonitorService::class.java))
+                    MonitorService.updateStatus("Моніторинг зупинено")
+                } else {
+                    val config = saveSettings(saved.deviceId) ?: return@setOnClickListener
+                    saveTelegramCredentials() ?: return@setOnClickListener
+                    val intent = Intent(this@MainActivity, MonitorService::class.java).apply {
+                        action = MonitorService.ACTION_START
+                        putExtra(MonitorService.EXTRA_ROLE, config.role)
+                        putExtra(MonitorService.EXTRA_DELAY, config.backupDelaySeconds)
+                        putExtra(MonitorService.EXTRA_GROUPS, config.groups)
+                    }
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                    MonitorService.updateStatus("Запускається моніторинг Telegram")
+                }
+                updateMonitorToggle()
+            }
+        }
+        content.addView(monitorToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
+        updateMonitorToggle()
+
+        root.addView(content, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
         setContentView(root)
+    }
+
+    private fun updateMonitorToggle() {
+        val running = MonitorService.isRunning()
+        monitorToggle.text = if (running) "ЗУПИНИТИ" else "ЗАПУСТИТИ МОНІТОРИНГ"
+        monitorToggle.setTextColor(0xFFFFFFFF.toInt())
+        monitorToggle.setBackgroundColor(if (running) 0xFFD32F2F.toInt() else green)
     }
 
     private fun currentCredentials(): CredentialsStore.Credentials? {
@@ -300,7 +337,7 @@ class MainActivity : Activity() {
         setText(value); hint = hintText; setTextColor(0xFFFFFFFF.toInt()); textSize = 15f
         setHintTextColor(muted); inputType = type
     }
-    private fun section(value: String) = text(value, 12, green, true).apply { setPadding(dp(2), dp(20), 0, dp(8)) }
+    private fun section(value: String) = text(value, 11, green, true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
     private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(color)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)

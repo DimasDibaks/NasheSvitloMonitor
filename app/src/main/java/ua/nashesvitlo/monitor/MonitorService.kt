@@ -28,6 +28,9 @@ class MonitorService : Service() {
         fun currentStatus(): String = lastStatus
 
         @JvmStatic
+        fun isRunning(): Boolean = instance?.running?.get() == true
+
+        @JvmStatic
         fun diagnosticLog(): String = synchronized(diagnosticEntries) {
             diagnosticEntries.joinToString("\\n")
         }
