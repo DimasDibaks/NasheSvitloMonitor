@@ -354,6 +354,7 @@ class Monitor:
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self._locks = {}
         self._process_locks = {}
+        self._timeline_refresh_lock = asyncio.Lock()
 
     async def _destination_find(self, text):
         wanted = _norm(text)
@@ -573,6 +574,13 @@ class Monitor:
 
 
     async def _refresh_timeline_images(self):
+        if self._timeline_refresh_lock.locked():
+            _status("Оновлення шкал пропущено: попередній цикл ще працює")
+            return
+        async with self._timeline_refresh_lock:
+            await self._refresh_timeline_images_locked()
+
+    async def _refresh_timeline_images_locked(self):
         for record in list(self.timeline_messages):
             if _stop_event.is_set():
                 break

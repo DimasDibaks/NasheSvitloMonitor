@@ -21,14 +21,28 @@ class MonitorService : Service() {
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
         @Volatile private var lastStatus = "Моніторинг не запущено"
+        private val diagnosticEntries = java.util.ArrayDeque<String>()
         @Volatile private var instance: MonitorService? = null
 
         @JvmStatic
         fun currentStatus(): String = lastStatus
 
         @JvmStatic
+        fun diagnosticLog(): String = synchronized(diagnosticEntries) {
+            diagnosticEntries.joinToString("\\n")
+        }
+
+        @JvmStatic
         fun updateStatus(message: String) {
             lastStatus = message
+            val timestamp = java.text.SimpleDateFormat(
+                "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
+            ).format(java.util.Date())
+            synchronized(diagnosticEntries) {
+                diagnosticEntries.addLast("$timestamp | $message")
+                while (diagnosticEntries.size > 200) diagnosticEntries.removeFirst()
+            }
+            Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(message)
                 MainActivity.updateMonitorStatus(message)

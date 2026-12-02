@@ -198,7 +198,7 @@ class MainActivity : Activity() {
         val copyDiagnostics = Button(this).apply {
             text = "СКОПІЮВАТИ ДІАГНОСТИКУ"
             setOnClickListener {
-                val diagnostic = MonitorService.currentStatus()
+                val diagnostic = MonitorService.diagnosticLog().ifBlank { MonitorService.currentStatus() }
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Діагностика", diagnostic))
                 Toast.makeText(this@MainActivity, "Діагностику скопійовано", Toast.LENGTH_SHORT).show()
