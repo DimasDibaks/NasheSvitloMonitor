@@ -206,6 +206,11 @@ class MainActivity : Activity() {
         }
         content.addView(copyDiagnostics, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
 
+        listOf(
+            saveCredentials, requestCode, finishLogin,
+            save, start, stop, copyDiagnostics
+        ).forEach { outlineButton(it) }
+
         content.addView(section("ВАЖЛИВО"))
         content.addView(text("Telegram-дані зберігаються зашифрованими ключем Android Keystore. Код входу та пароль 2FA використовуються лише для авторизації й не зберігаються в налаштуваннях.", 13, muted, false))
         root.addView(scroll)
@@ -300,6 +305,14 @@ class MainActivity : Activity() {
         text = value; textSize = size.toFloat(); setTextColor(color)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
+    private fun outlineButton(button: Button) {
+        button.foreground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke(dp(1), android.graphics.Color.BLACK)
+            cornerRadius = dp(4).toFloat()
+        }
+    }
+
     private fun card(view: android.view.View): LinearLayout = LinearLayout(this).apply {
         setPadding(dp(14), dp(10), dp(14), dp(10)); setBackgroundColor(panel); gravity = Gravity.CENTER_VERTICAL
         addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

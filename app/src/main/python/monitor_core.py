@@ -579,11 +579,11 @@ class Monitor:
             if not record.get("photo_id"):
                 continue
 
-            message_id = int(record["photo_id"])
+            old_photo_id = int(record["photo_id"])
             text_message_id = int(record.get("text_id", record["id"]))
             date_text = str(record["date"])
             schedule = record["schedule"]
-            image_path = DATA_DIR / f"timeline_{message_id}.png"
+            image_path = DATA_DIR / f"timeline_{old_photo_id}.png"
 
             while not _stop_event.is_set():
                 try:
@@ -592,19 +592,85 @@ class Monitor:
                     )
                     await self.bot.edit_message(
                         self.bot_target_entity,
-                        message_id,
+                        old_photo_id,
                         file=str(image_path),
                     )
                     _status(
-                        f"Шкалу {text_message_id}: оновлено фото {message_id}"
+                        f"Шкалу {text_message_id}: оновлено фото {old_photo_id}"
                     )
                     break
                 except Exception as exc:
+                    if type(exc).__name__ != "MessageIdInvalidError":
+                        _status(
+                            f"Помилка оновлення шкали {text_message_id}: "
+                            f"{type(exc).__name__}: {exc}. Повтор через 10 секунд"
+                        )
+                        await asyncio.sleep(10)
+                        continue
+
                     _status(
-                        f"Помилка оновлення шкали {text_message_id}: "
-                        f"{type(exc).__name__}: {exc}. Повтор через 10 секунд"
+                        f"Шкалу {text_message_id}: старе фото недійсне, "
+                        "створюю заміну"
                     )
-                    await asyncio.sleep(10)
+
+                    new_photo_id = None
+                    while not _stop_event.is_set() and new_photo_id is None:
+                        try:
+                            photo_sent = await self.bot.send_file(
+                                self.bot_target_entity,
+                                str(image_path),
+                            )
+                            new_photo_id = int(photo_sent.id)
+                            _status(
+                                f"Нове фото шкали надіслано: {new_photo_id}. "
+                                f"Видаляю старе фото {old_photo_id}"
+                            )
+                        except Exception as send_exc:
+                            _status(
+                                f"Не вдалося надіслати нове фото: "
+                                f"{type(send_exc).__name__}: {send_exc}. "
+                                "Повтор через 10 секунд"
+                            )
+                            await asyncio.sleep(10)
+
+                    deleted = False
+                    while not _stop_event.is_set() and not deleted:
+                        try:
+                            await self.bot.delete_messages(
+                                self.bot_target_entity,
+                                old_photo_id,
+                            )
+                            old_message = await self.bot.get_messages(
+                                self.bot_target_entity,
+                                ids=old_photo_id,
+                            )
+                            if not old_message or not getattr(
+                                old_message, "photo", None
+                            ):
+                                deleted = True
+                                break
+
+                            _status(
+                                f"Старе фото {old_photo_id} ще є в каналі. "
+                                "Повторне видалення через 10 секунд"
+                            )
+                        except Exception as delete_exc:
+                            _status(
+                                f"Не вдалося видалити старе фото {old_photo_id}: "
+                                f"{type(delete_exc).__name__}: {delete_exc}. "
+                                "Повтор через 10 секунд"
+                            )
+                        await asyncio.sleep(10)
+
+                    if deleted:
+                        record["photo_id"] = new_photo_id
+                        _save(FILES["timelines"], self.timeline_messages)
+                        _status(
+                            f"Шкалу {text_message_id}: старе фото "
+                            f"{old_photo_id} видалено, нове фото "
+                            f"{new_photo_id} збережено"
+                        )
+                    break
 
     async def _update_timeline_images(self):
         while not _stop_event.is_set():
