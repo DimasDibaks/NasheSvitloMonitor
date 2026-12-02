@@ -761,6 +761,32 @@ class Monitor:
             if self.emergency_active and self.emergency_pin:
                 await self._pin_message(self.emergency_pin)
             _status('Діагностика: цільовий канал знайдено')
+            _status('Діагностика: перевіряю збережені фото шкал')
+            for record in list(self.timeline_messages)[-30:]:
+                try:
+                    text_id = int(record.get("text_id", record.get("id", 0)))
+                    photo_id = int(record.get("photo_id", 0))
+                    text_msg = await self.bot.get_messages(
+                        self.bot_target_entity, ids=text_id
+                    ) if text_id else None
+                    photo_msg = await self.bot.get_messages(
+                        self.bot_target_entity, ids=photo_id
+                    ) if photo_id else None
+                    text_ok = bool(text_msg and text_msg.message)
+                    photo_ok = bool(photo_msg and getattr(photo_msg, "photo", None))
+                    sender = getattr(photo_msg, "sender_id", None) if photo_msg else None
+                    _status(
+                        f"Перевірка шкали: текст {text_id} "
+                        f"{'OK' if text_ok else 'НЕ ЗНАЙДЕНО'}; "
+                        f"фото {photo_id} "
+                        f"{'OK' if photo_ok else 'НЕ ЗНАЙДЕНО'}; автор={sender}"
+                    )
+                except Exception as exc:
+                    _status(
+                        f"Перевірка шкали {record.get('id')}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+            _status('Діагностика: перевірку фото завершено')
             _status('Діагностика: шукаю канали-джерела')
             self.source_entities = [await self.user.get_entity(item) for item in self.sources]
             _status(f'Діагностика: знайдено джерел: {len(self.source_entities)}')
