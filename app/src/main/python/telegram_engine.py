@@ -91,7 +91,7 @@ def session_authorized(api_id: int, api_hash: str):
 
 def start_monitor(api_id: int, api_hash: str, bot_token: str, phone: str,
                   source_chats=None, target: str = "https://t.me/nashe_svitlo",
-                  role: int = 0, backup_delay: int = 5, groups=None):
+                  role: int = 0, backup_delay: int = 10, groups=None):
     """Run the full monitor. Invoke from a dedicated Android background thread."""
     from monitor_core import start_monitor as run_monitor
     return run_monitor(api_id, api_hash, bot_token, phone, source_chats,

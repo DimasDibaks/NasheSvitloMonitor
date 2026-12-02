@@ -38,6 +38,8 @@ FILES = {
     "last_schedule": DATA_DIR / "last_group_schedule.json",
     "daily": DATA_DIR / "daily_messages.json",
     "last_pinned": DATA_DIR / "last_pinned_message.json",
+    "schedule_pin": DATA_DIR / "last_schedule_pinned_message.json",
+    "emergency_pin": DATA_DIR / "last_emergency_pinned_message.json",
     "timelines": DATA_DIR / "timeline_messages.json",
     "emergency": DATA_DIR / "emergency_state.json",
 }
@@ -323,7 +325,7 @@ def _schedule_signature(schedule):
 
 class Monitor:
     def __init__(self, api_id, api_hash, bot_token, phone, source_chats=None,
-                 target=DEFAULT_TARGET, role=0, backup_delay=5, groups=None, status_callback=None):
+                 target=DEFAULT_TARGET, role=0, backup_delay=10, groups=None, status_callback=None):
         global _status_callback
         self.api_id = int(api_id)
         self.api_hash = str(api_hash)
@@ -348,6 +350,8 @@ class Monitor:
         self.timeline_messages = _load(FILES["timelines"], [])
         self.emergency_active = bool(_load(FILES["emergency"], False))
         self.last_pinned = _load(FILES["last_pinned"], {"id": 0}).get("id", 0)
+        self.last_schedule_pin = _load(FILES["schedule_pin"], {"id": 0}).get("id", 0)
+        self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self._locks = {}
         self._process_locks = {}
 
@@ -375,7 +379,6 @@ class Monitor:
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path),
-            reply_to=text_message_id,
         )
         return int(text_message_id), int(photo_sent.id)
 
@@ -404,11 +407,11 @@ class Monitor:
 
             existing_id = await self._destination_find(caption)
             if existing_id is not None:
-                async for reply in self.bot.iter_messages(
-                    self.bot_target_entity, reply_to=existing_id, limit=10
+                async for photo in self.bot.iter_messages(
+                    self.bot_target_entity, min_id=existing_id, limit=10
                 ):
-                    if reply.photo:
-                        return existing_id, int(reply.id)
+                    if photo.id == existing_id + 1 and photo.photo:
+                        return existing_id, int(photo.id)
 
                 return await self._send_timeline_photo(
                     caption, schedule, date_value, existing_id
@@ -421,7 +424,11 @@ class Monitor:
     async def _send_source_post(self, message, chat_name, text, emergency=False):
         if emergency:
             outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
-            await self._send_failover(message.chat_id, message.id, outgoing)
+            sent_ids = await self._send_failover(message.chat_id, message.id, outgoing)
+            message_id = sent_ids[0] if sent_ids else None
+            if message_id is None:
+                message_id = await self._destination_find(outgoing[0])
+            return int(message_id) if message_id is not None else None
         else:
             date_value = _date_from_text(text)
             if not date_value:
@@ -465,6 +472,8 @@ class Monitor:
             message_id = text_message_id
 
             if message_id is not None:
+                self.last_schedule_pin = int(message_id)
+                _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
                 day_key = date_value.strftime("%d.%m.%Y")
                 self.daily_messages[day_key] = int(message_id)
                 _save(FILES["daily"], self.daily_messages)
@@ -505,11 +514,22 @@ class Monitor:
                 await self._send_source_post(message, chat_name, text, emergency=True)
                 self.emergency_active = False
                 _save(FILES["emergency"], self.emergency_active)
+                schedule_id = self._latest_schedule_message_id()
+                if schedule_id:
+                    await self._pin_message(schedule_id)
+                self.emergency_pin = 0
+                _save(FILES["emergency_pin"], {"id": 0})
                 await self._refresh_timeline_images()
             elif _is_emergency(text):
-                await self._send_source_post(message, chat_name, text, emergency=True)
+                emergency_id = await self._send_source_post(
+                    message, chat_name, text, emergency=True
+                )
                 self.emergency_active = True
                 _save(FILES["emergency"], self.emergency_active)
+                if emergency_id:
+                    self.emergency_pin = int(emergency_id)
+                    _save(FILES["emergency_pin"], {"id": self.emergency_pin})
+                    await self._pin_message(self.emergency_pin)
                 await self._refresh_timeline_images()
             else:
                 normalized = _norm(text)
@@ -596,21 +616,49 @@ class Monitor:
                 break
             await self._refresh_timeline_images()
 
+    def _latest_schedule_message_id(self):
+        records = []
+        if self.last_schedule_pin:
+            records.append((datetime.min, int(self.last_schedule_pin)))
+        for record in self.timeline_messages:
+            try:
+                date_value = datetime.strptime(str(record["date"]), "%d.%m.%Y")
+                message_id = int(record.get("text_id", record["id"]))
+                records.append((date_value, message_id))
+            except (KeyError, TypeError, ValueError):
+                continue
+        today = datetime.now().strftime("%d.%m.%Y")
+        if self.daily_messages.get(today):
+            records.append((datetime.now(), int(self.daily_messages[today])))
+        return max(records, key=lambda item: item[1])[1] if records else None
+
+    async def _pin_message(self, message_id):
+        message_id = int(message_id)
+        if message_id == int(self.last_pinned or 0):
+            return
+        await self.bot.pin_message(
+            self.bot_target_entity, message_id, notify=False
+        )
+        previous = int(self.last_pinned or 0)
+        self.last_pinned = message_id
+        _save(FILES["last_pinned"], {"id": message_id})
+        if previous and previous != message_id:
+            try:
+                await self.bot.unpin_message(self.bot_target_entity, previous)
+            except Exception:
+                pass
+
     async def _pin_daily_message(self):
         while not _stop_event.is_set():
             try:
                 today = datetime.now().strftime("%d.%m.%Y")
                 message_id = self.daily_messages.get(today)
-                if message_id and int(message_id) != int(self.last_pinned or 0):
-                    await self.bot.pin_message(self.bot_target_entity, int(message_id), notify=False)
-                    previous = int(self.last_pinned or 0)
-                    self.last_pinned = int(message_id)
-                    _save(FILES["last_pinned"], {"id": self.last_pinned})
-                    if previous and previous != self.last_pinned:
-                        try:
-                            await self.bot.unpin_message(self.bot_target_entity, previous)
-                        except Exception:
-                            pass
+                if (
+                    not self.emergency_active
+                    and message_id
+                    and int(message_id) != int(self.last_pinned or 0)
+                ):
+                    await self._pin_message(message_id)
             except Exception as exc:
                 _status(f"Помилка закріплення: {exc}")
             await asyncio.sleep(20)
@@ -636,6 +684,8 @@ class Monitor:
             _status('Діагностика: шукаю цільовий канал')
             self.target_entity = await self.user.get_entity(self.target)
             self.bot_target_entity = await self.bot.get_entity(self.target)
+            if self.emergency_active and self.emergency_pin:
+                await self._pin_message(self.emergency_pin)
             _status('Діагностика: цільовий канал знайдено')
             _status('Діагностика: шукаю канали-джерела')
             self.source_entities = [await self.user.get_entity(item) for item in self.sources]
@@ -692,7 +742,7 @@ class Monitor:
 
 
 def start_monitor(api_id, api_hash, bot_token, phone, source_chats=None,
-                  target=DEFAULT_TARGET, role=0, backup_delay=5, groups=None, status_callback=None):
+                  target=DEFAULT_TARGET, role=0, backup_delay=10, groups=None, status_callback=None):
     """Blocking entry point; call from a dedicated background thread."""
     monitor = Monitor(api_id, api_hash, bot_token, phone, source_chats,
                      target, role, backup_delay, groups, status_callback)

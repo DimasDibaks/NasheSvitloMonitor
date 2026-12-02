@@ -103,7 +103,16 @@ class MainActivity : Activity() {
         content.addView(card(role))
 
         content.addView(section("ЗАТРИМКА РЕЗЕРВУВАННЯ, СЕКУНДИ"))
-        delay = edit(saved.backupDelaySeconds.toString(), "Наприклад, 5", android.text.InputType.TYPE_CLASS_NUMBER)
+        delay = edit(if (saved.role == MonitorSettings.ROLE_BACKUP) saved.backupDelaySeconds.toString() else "0", "Наприклад, 10", android.text.InputType.TYPE_CLASS_NUMBER)
+        delay.isEnabled = role.selectedItemPosition == MonitorSettings.ROLE_BACKUP
+        role.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                delay.isEnabled = position == MonitorSettings.ROLE_BACKUP
+                if (position == MonitorSettings.ROLE_PRIMARY) delay.setText("0")
+                else if (delay.text.isNullOrBlank() || delay.text.toString() == "0") delay.setText("10")
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
         content.addView(card(delay))
 
         content.addView(section("КАНАЛИ-ДЖЕРЕЛА (ПО ОДНОМУ НА РЯДОК)"))
@@ -258,8 +267,9 @@ class MainActivity : Activity() {
     }
 
     private fun saveSettings(id: String): MonitorSettings? {
-        val seconds = delay.text.toString().toLongOrNull() ?: 5L
-        if (seconds !in 1L..3600L) {
+        val isBackup = role.selectedItemPosition == MonitorSettings.ROLE_BACKUP
+        val seconds = if (isBackup) delay.text.toString().toLongOrNull() ?: 10L else 0L
+        if (isBackup && seconds !in 1L..3600L) {
             Toast.makeText(this, "Затримка має бути від 1 до 3600 секунд", Toast.LENGTH_LONG).show()
             return null
         }

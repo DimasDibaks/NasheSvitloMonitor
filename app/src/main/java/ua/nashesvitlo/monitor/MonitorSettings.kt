@@ -5,7 +5,7 @@ import java.util.UUID
 
 data class MonitorSettings(
     val role: Int = ROLE_PRIMARY,
-    val backupDelaySeconds: Long = 5L,
+    val backupDelaySeconds: Long = 10L,
     val sourceChannels: String = "@esvitlo_kyiv_ua\nhttps://t.me/my_test_1234567890",
     val targetChannel: String = "https://t.me/nashe_svitlo",
     val groups: String = "51",
@@ -29,7 +29,7 @@ object SettingsStore {
         }
         return MonitorSettings(
             role = p.getInt("role", MonitorSettings.ROLE_PRIMARY),
-            backupDelaySeconds = p.getLong("delay", 5L),
+            backupDelaySeconds = p.getLong("delay", 10L),
             sourceChannels = p.getString("sources", "@esvitlo_kyiv_ua\nhttps://t.me/my_test_1234567890") ?: "",
             targetChannel = p.getString("target", "https://t.me/nashe_svitlo") ?: "",
             groups = p.getString("groups", "51") ?: "51",
