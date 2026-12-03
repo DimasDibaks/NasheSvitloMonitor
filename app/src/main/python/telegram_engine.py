@@ -15,6 +15,18 @@ HOME = Path(os.environ.get("HOME", "."))
 SESSION_DIR = HOME / "telegram_sessions"
 SESSION_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def monitor_error_log():
+    """Return the latest monitor traceback for the diagnostics clipboard."""
+    error_file = HOME / "monitor_data" / "monitor_error.log"
+    try:
+        return error_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except Exception as exc:
+        return f"Не вдалося прочитати monitor_error.log: {exc}"
+
+
 _login_hash = None
 LOGIN_HASH_FILE = SESSION_DIR / "login_code_hash.json"
 

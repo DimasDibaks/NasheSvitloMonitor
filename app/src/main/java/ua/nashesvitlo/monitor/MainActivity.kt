@@ -276,7 +276,24 @@ class MainActivity : Activity() {
         val copyDiagnostics = Button(this).apply {
             text = "СКОПІЮВАТИ ДІАГНОСТИКУ"
             setOnClickListener {
-                val diagnostic = MonitorService.diagnosticLog().ifBlank { MonitorService.currentStatus() }
+                val statusLog = MonitorService.diagnosticLog()
+                    .ifBlank { MonitorService.currentStatus() }
+                val errorLog = try {
+                    TelegramRuntime.run {
+                        com.chaquo.python.Python.getInstance()
+                            .getModule("telegram_engine")
+                            .callAttr("monitor_error_log")
+                            .toString()
+                    }
+                } catch (e: Exception) {
+                    "Не вдалося отримати monitor_error.log: ${e.message}"
+                }
+                val diagnostic = statusLog +
+                    if (errorLog.isNotBlank()) {
+                        "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
+                    } else {
+                        "\n\nMONITOR_ERROR.LOG: файл відсутній або порожній"
+                    }
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Діагностика", diagnostic))
                 Toast.makeText(this@MainActivity, "Діагностику скопійовано", Toast.LENGTH_SHORT).show()

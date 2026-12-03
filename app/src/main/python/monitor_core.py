@@ -726,21 +726,41 @@ class Monitor:
                 for entity in self.source_entities:
                     chat_id = str(entity.id)
                     last_id = int(self.last_ids.get(chat_id, 0))
+                    chat_name = (
+                        getattr(entity, "title", None)
+                        or getattr(entity, "username", None)
+                        or str(entity.id)
+                    )
+                    _status(
+                        f"ДІАГНОСТИКА ІСТОРІЇ: джерело={chat_name}, "
+                        f"ID={chat_id}, курсор до читання={last_id}"
+                    )
 
                     async for message in self.user.iter_messages(
                         entity, min_id=last_id, reverse=True
                     ):
-                        ok = await self.process_message(
-                            message,
-                            getattr(entity, "title", None)
-                            or getattr(entity, "username", None)
-                            or str(entity.id)
+                        _status(
+                            f"ДІАГНОСТИКА ІСТОРІЇ: отримано повідомлення "
+                            f"ID={message.id}, джерело={chat_id}"
+                        )
+                        ok = await self.process_message(message, chat_name)
+                        _status(
+                            f"ДІАГНОСТИКА ІСТОРІЇ: результат обробки "
+                            f"ID={message.id}: {ok}"
                         )
                         if not ok:
+                            _status(
+                                f"ДІАГНОСТИКА ІСТОРІЇ: курсор не змінено; "
+                                f"повідомлення ID={message.id} потребує повтору"
+                            )
                             break
 
                         self.last_ids[chat_id] = int(message.id)
                         _save(FILES["last_ids"], self.last_ids)
+                        _status(
+                            f"ДІАГНОСТИКА ІСТОРІЇ: курсор збережено "
+                            f"для {chat_id}: {self.last_ids[chat_id]}"
+                        )
 
                         if _stop_event.is_set():
                             break
