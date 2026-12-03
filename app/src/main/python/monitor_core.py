@@ -418,7 +418,6 @@ class Monitor:
         self._locks = {}
         self._process_locks = {}
         self._timeline_refresh_lock = asyncio.Lock()
-        self._internet_available = None
 
     async def _destination_find(self, text):
         wanted = _norm(text)
