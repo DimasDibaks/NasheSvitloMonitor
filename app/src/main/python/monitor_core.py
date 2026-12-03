@@ -214,6 +214,11 @@ def _render_timeline(date_text, schedule, output_path, emergency_active=False):
 
     date_value = datetime.strptime(date_text, "%d.%m.%Y").date()
     now = datetime.now()
+    _status(
+        f"ЧАС PYTHON: {now.isoformat()} | "
+        f"дата шкали={date_text} | "
+        f"поточна хвилина={now.hour * 60 + now.minute}"
+    )
     rows = []
     max_duration = 1
 
