@@ -414,7 +414,7 @@ class MainActivity : Activity() {
             gravity = Gravity.TOP or Gravity.START
             setTextIsSelectable(true)
         }
-        statusScroll.addView(status, ScrollView.LayoutParams(
+        statusScroll.addView(status, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
