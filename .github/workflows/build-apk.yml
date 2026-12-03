@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - master
+      - fix-internet-9caaabf
 
 jobs:
   build:
