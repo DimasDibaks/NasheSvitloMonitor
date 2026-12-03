@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -324,6 +325,17 @@ def _schedule_signature(schedule):
     return hashlib.sha256(_norm("|".join(f"{k}:{v}" for k, v in sorted(schedule.items()))).encode("utf-8")).hexdigest()
 
 
+def _has_internet(timeout=2):
+    for address in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+        try:
+            connection = socket.create_connection(address, timeout=timeout)
+            connection.close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
 class Monitor:
     def __init__(self, api_id, api_hash, bot_token, phone, source_chats=None,
                  target=DEFAULT_TARGET, role=0, backup_delay=10, groups=None, status_callback=None):
@@ -357,6 +369,7 @@ class Monitor:
         self._locks = {}
         self._process_locks = {}
         self._timeline_refresh_lock = asyncio.Lock()
+        self._internet_available = None
 
     async def _destination_find(self, text):
         wanted = _norm(text)
@@ -573,16 +586,16 @@ class Monitor:
     async def process_message(self, message, chat_name):
         text = message.message or ""
         if not text.strip():
-            return
+            return True
         key = f"{message.chat_id}:{message.id}"
         lock = self._process_locks.setdefault(key, asyncio.Lock())
         async with lock:
             if self.processed.get(key):
-                return
+                return True
             if _is_emergency_cancel(text):
                 sent_id = await self._send_source_post(message, chat_name, text, emergency=True)
                 if sent_id is None:
-                    return
+                    return False
                 self.emergency_active = False
                 _save(FILES["emergency"], self.emergency_active)
                 schedule_id = self._latest_schedule_message_id()
@@ -596,7 +609,7 @@ class Monitor:
                     message, chat_name, text, emergency=True
                 )
                 if emergency_id is None:
-                    return
+                    return False
                 self.emergency_active = True
                 _save(FILES["emergency"], self.emergency_active)
                 if emergency_id:
@@ -609,17 +622,22 @@ class Monitor:
                 if any(_norm(phrase) in normalized for phrase in EXCLUDE_PHRASES):
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
-                    return
-                if not any(re.search(rf"(?<![\d.]){re.escape(group)}(?![\d.])", text) for group in self.groups):
+                    return True
+                if not any(
+                    re.search(rf"(?<![\d.]){re.escape(group)}(?![\d.])", text)
+                    for group in self.groups
+                ):
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
-                    return
-                sent_id = await self._send_source_post(message, chat_name, text, emergency=False)
+                    return True
+                sent_id = await self._send_source_post(
+                    message, chat_name, text, emergency=False
+                )
                 if sent_id is None:
-                    return
-            # Mark only after successful processing. Failed sends remain retryable.
+                    return False
             self.processed[key] = True
             _save(FILES["processed"], self.processed)
+            return True
 
     async def _refresh_entities_and_handlers(self):
         target_entity = await self.user.get_entity(self.target)
@@ -661,13 +679,28 @@ class Monitor:
             f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
         )
 
+    async def _watch_internet(self):
+        loop = asyncio.get_running_loop()
+        while not _stop_event.is_set():
+            available = await loop.run_in_executor(None, _has_internet)
+            previous = self._internet_available
+            self._internet_available = available
+
+            if not available and previous is not False:
+                _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
+
+            await wait(_stop_event, timeout=3)
+
     async def _poll_sources(self):
-        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_delays = [5, 10, 15, 30]
         retry_index = 0
         was_disconnected = False
 
         while not _stop_event.is_set():
             try:
+                if self._internet_available is False:
+                    raise ConnectionError("Інтернет недоступний")
+
                 if not self.user.is_connected():
                     was_disconnected = True
                     _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
@@ -690,30 +723,34 @@ class Monitor:
                 for entity in self.source_entities:
                     chat_id = str(entity.id)
                     last_id = int(self.last_ids.get(chat_id, 0))
-                    newest = None
 
                     async for message in self.user.iter_messages(
-                        entity, limit=30, min_id=last_id
+                        entity, min_id=last_id, reverse=True
                     ):
-                        if newest is None or message.id > newest:
-                            newest = message.id
-                        await self.process_message(
+                        ok = await self.process_message(
                             message,
                             getattr(entity, "title", None)
                             or getattr(entity, "username", None)
                             or str(entity.id)
                         )
+                        if not ok:
+                            break
 
-                    if newest:
-                        self.last_ids[chat_id] = max(last_id, newest)
+                        self.last_ids[chat_id] = int(message.id)
                         _save(FILES["last_ids"], self.last_ids)
+
+                        if _stop_event.is_set():
+                            break
+
+                    if _stop_event.is_set():
+                        break
 
                 if was_disconnected:
                     _status("З'єднання з Telegram відновлено")
                     was_disconnected = False
 
                 retry_index = 0
-                await asyncio.sleep(30)
+                await wait(_stop_event, timeout=5)
 
             except Exception as exc:
                 was_disconnected = True
@@ -736,13 +773,7 @@ class Monitor:
                     f"Помилка: {type(exc).__name__}: {exc!r}. "
                     f"Наступна спроба через {retry_delay} с."
                 )
-                try:
-                    await asyncio.wait_for(
-                        _stop_event.wait(), timeout=retry_delay
-                    )
-                except asyncio.TimeoutError:
-                    pass
-
+                await wait(_stop_event, timeout=retry_delay)
 
     async def _refresh_timeline_images(self):
         async with self._timeline_refresh_lock:
@@ -1058,7 +1089,7 @@ class Monitor:
         )
 
     async def _connect_initial_clients(self):
-        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_delays = [5, 10, 15, 30]
         retry_index = 0
 
         while not _stop_event.is_set():
@@ -1181,11 +1212,13 @@ class Monitor:
         poll_task = None
         pin_task = None
         timeline_task = None
+        internet_task = None
 
-        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_delays = [5, 10, 15, 30]
         retry_index = 0
 
         try:
+            internet_task = asyncio.create_task(self._watch_internet())
             while not _stop_event.is_set():
                 try:
                     await self._initialize_monitor()
@@ -1256,7 +1289,7 @@ class Monitor:
                 _stop_event.set()
 
             tasks = [
-                task for task in (poll_task, pin_task, timeline_task)
+                task for task in (poll_task, pin_task, timeline_task, internet_task)
                 if task is not None
             ]
             for task in tasks:
