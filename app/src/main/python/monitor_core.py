@@ -698,6 +698,7 @@ class Monitor:
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
         was_disconnected = False
+        history_dumped = set()
 
         while not _stop_event.is_set():
             try:
@@ -728,8 +729,19 @@ class Monitor:
                         or getattr(entity, "username", None)
                         or str(entity.id)
                     )
-                    latest = await self.user.get_messages(entity, limit=1)
+                    latest = await self.user.get_messages(entity, limit=20)
                     latest_id = int(latest[0].id) if latest else 0
+
+                    if chat_id not in history_dumped:
+                        _status(f"ДІАГНОСТИКА: ОСТАННІ 20 ПОВІДОМЛЕНЬ, джерело={chat_name}")
+                        for item in reversed(latest):
+                            preview = (item.message or "").replace("\\n", " ")[:180]
+                            _status(
+                                f"ІСТОРІЯ ID={item.id}, дата={item.date}, "
+                                f"текст={preview}"
+                            )
+                        history_dumped.add(chat_id)
+
                     _status(
                         f"ДІАГНОСТИКА ІСТОРІЇ: джерело={chat_name}, "
                         f"ID={chat_id}, курсор={last_id}, "
