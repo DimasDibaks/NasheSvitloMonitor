@@ -905,13 +905,7 @@ class Monitor:
                         photo_id = int(following.id)
 
             if photo_id is None:
-                _status(
-                    f"Шкала {text_id}: фото відсутнє, "
-                    "створюю фото-відповідь на текст"
-                )
-                _, photo_id = await self._send_timeline_photo(
-                    text, schedule, date_value, text_id
-                )
+                _status(f"Шкалу {text_id}: фото не знайдено, нове фото не надсилаю")
 
             records.append({
                 "id": text_id,
@@ -922,10 +916,15 @@ class Monitor:
             })
 
         for text_id, saved in saved_records.items():
-            if not any(int(item["text_id"]) == text_id for item in records):
+            if not any(
+                int(item.get("text_id", item.get("id", 0))) == text_id
+                for item in records
+            ):
                 records.append(saved)
 
-        records.sort(key=lambda item: int(item.get("text_id", item["id"])))
+        records.sort(
+            key=lambda item: int(item.get("text_id", item.get("id", 0)))
+        )
         self.timeline_messages = records
         _save(FILES["timelines"], self.timeline_messages)
         _status(
