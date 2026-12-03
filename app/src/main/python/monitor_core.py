@@ -728,14 +728,19 @@ class Monitor:
                         or getattr(entity, "username", None)
                         or str(entity.id)
                     )
+                    latest = await self.user.get_messages(entity, limit=1)
+                    latest_id = int(latest[0].id) if latest else 0
                     _status(
                         f"ДІАГНОСТИКА ІСТОРІЇ: джерело={chat_name}, "
-                        f"ID={chat_id}, курсор до читання={last_id}"
+                        f"ID={chat_id}, курсор={last_id}, "
+                        f"останнє повідомлення Telegram={latest_id}"
                     )
 
+                    read_count = 0
                     async for message in self.user.iter_messages(
                         entity, min_id=last_id, reverse=True
                     ):
+                        read_count += 1
                         _status(
                             f"ДІАГНОСТИКА ІСТОРІЇ: отримано повідомлення "
                             f"ID={message.id}, джерело={chat_id}"
@@ -761,6 +766,12 @@ class Monitor:
 
                         if _stop_event.is_set():
                             break
+
+                    _status(
+                        f"ДІАГНОСТИКА ІСТОРІЇ: читання завершено, "
+                        f"джерело={chat_id}, отримано={read_count}, "
+                        f"курсор після читання={self.last_ids.get(chat_id, 0)}"
+                    )
 
                     if _stop_event.is_set():
                         break
