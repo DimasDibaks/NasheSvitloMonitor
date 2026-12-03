@@ -689,7 +689,10 @@ class Monitor:
             if not available and previous is not False:
                 _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
 
-            await wait(_stop_event, timeout=3)
+            try:
+                await asyncio.wait_for(_stop_event.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                pass
 
     async def _poll_sources(self):
         retry_delays = [5, 10, 15, 30]
@@ -750,7 +753,10 @@ class Monitor:
                     was_disconnected = False
 
                 retry_index = 0
-                await wait(_stop_event, timeout=5)
+                try:
+                    await asyncio.wait_for(_stop_event.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    pass
 
             except Exception as exc:
                 was_disconnected = True
@@ -773,7 +779,12 @@ class Monitor:
                     f"Помилка: {type(exc).__name__}: {exc!r}. "
                     f"Наступна спроба через {retry_delay} с."
                 )
-                await wait(_stop_event, timeout=retry_delay)
+                try:
+                    await asyncio.wait_for(
+                        _stop_event.wait(), timeout=retry_delay
+                    )
+                except asyncio.TimeoutError:
+                    pass
 
     async def _refresh_timeline_images(self):
         async with self._timeline_refresh_lock:
