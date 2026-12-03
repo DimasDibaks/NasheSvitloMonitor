@@ -698,7 +698,6 @@ class Monitor:
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
         was_disconnected = False
-        history_dumped = set()
 
         while not _stop_event.is_set():
             try:
@@ -729,64 +728,18 @@ class Monitor:
                         or getattr(entity, "username", None)
                         or str(entity.id)
                     )
-                    latest = await self.user.get_messages(entity, limit=20)
-                    latest_id = int(latest[0].id) if latest else 0
-
-                    if chat_id not in history_dumped:
-                        _status(f"ДІАГНОСТИКА: ОСТАННІ 20 ПОВІДОМЛЕНЬ, джерело={chat_name}")
-                        for item in reversed(latest):
-                            preview = (item.message or "").replace("\\n", " ")[:180]
-                            _status(
-                                f"ІСТОРІЯ ID={item.id}, дата={item.date}, "
-                                f"текст={preview}"
-                            )
-                        history_dumped.add(chat_id)
-
-                    _status(
-                        f"ДІАГНОСТИКА ІСТОРІЇ: джерело={chat_name}, "
-                        f"ID={chat_id}, курсор={last_id}, "
-                        f"останнє повідомлення Telegram={latest_id}"
-                    )
-
-                    read_count = 0
                     async for message in self.user.iter_messages(
                         entity, min_id=last_id, reverse=True
                     ):
-                        read_count += 1
-                        _status(
-                            f"ДІАГНОСТИКА ІСТОРІЇ: отримано повідомлення "
-                            f"ID={message.id}, джерело={chat_id}"
-                        )
                         ok = await self.process_message(message, chat_name)
-                        _status(
-                            f"ДІАГНОСТИКА ІСТОРІЇ: результат обробки "
-                            f"ID={message.id}: {ok}"
-                        )
                         if not ok:
-                            _status(
-                                f"ДІАГНОСТИКА ІСТОРІЇ: курсор не змінено; "
-                                f"повідомлення ID={message.id} потребує повтору"
-                            )
                             break
 
                         self.last_ids[chat_id] = int(message.id)
                         _save(FILES["last_ids"], self.last_ids)
-                        _status(
-                            f"ДІАГНОСТИКА ІСТОРІЇ: курсор збережено "
-                            f"для {chat_id}: {self.last_ids[chat_id]}"
-                        )
 
                         if _stop_event.is_set():
                             break
-
-                    _status(
-                        f"ДІАГНОСТИКА ІСТОРІЇ: читання завершено, "
-                        f"джерело={chat_id}, отримано={read_count}, "
-                        f"курсор після читання={self.last_ids.get(chat_id, 0)}"
-                    )
-
-                    if _stop_event.is_set():
-                        break
 
                 if was_disconnected:
                     _status("З'єднання з Telegram відновлено")
