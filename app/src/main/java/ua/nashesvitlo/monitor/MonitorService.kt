@@ -39,6 +39,7 @@ class MonitorService : Service() {
         @JvmStatic
         fun updateStatus(message: String) {
             val value = message.lowercase()
+            if (instance?.stopRequested?.get() == true && !value.contains("зупинено")) return
             val connectionLost =
                 value.contains("інтернет або з'єднання з telegram відсутнє") ||
                 value.contains("з'єднання telegram-бота відсутнє") ||
@@ -55,6 +56,8 @@ class MonitorService : Service() {
 
             if (connectionLost) {
                 internetLost = true
+            } else if (value.contains("зупинено")) {
+                internetLost = false
             } else if (
                 value.contains("з'єднання з telegram відновлено") ||
                 value.contains("моніторинг працює")
@@ -74,13 +77,14 @@ class MonitorService : Service() {
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
-                instance?.updateNotification(displayMessage)
+                instance?.updateNotification(displayMessage, !value.contains("зупинено"))
                 MainActivity.updateMonitorStatus(displayMessage)
             }
         }
     }
 
     private val running = AtomicBoolean(false)
+    private val stopRequested = AtomicBoolean(false)
     @Volatile private var monitorThread: Thread? = null
     @Volatile private var notificationState = "Моніторинг не працює"
 
@@ -97,10 +101,11 @@ class MonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "onStartCommand: action=${intent?.action}, startId=$startId")
         if (intent?.action == ACTION_STOP) {
-            stopMonitorAndSelf()
+            requestMonitorStop()
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_START) {
+            stopRequested.set(false)
             internetLost = false
             lastStatus = "Моніторинг запускається"
         }
@@ -137,41 +142,73 @@ class MonitorService : Service() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "ПОМИЛКА MONITOR SERVICE", e)
-            updateNotification("Помилка: ${e.message ?: e.javaClass.simpleName}")
             running.set(false)
+            val message = if (stopRequested.getAndSet(false)) {
+                "Зупинено"
+            } else {
+                "Помилка: ${e.message ?: e.javaClass.simpleName}"
+            }
+            updateStatus(message)
+            updateNotification(message, message != "Зупинено" && !message.startsWith("Помилка:"))
             stopForeground(false)
             stopSelf()
             return
         }
         running.set(false)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (stopRequested.getAndSet(false)) {
+            updateStatus("Зупинено")
+            updateNotification("Зупинено", false)
+            stopForeground(false)
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
         stopSelf()
     }
 
-    private fun stopMonitorAndSelf() {
-        try {
-            if (Python.isStarted()) {
-                Python.getInstance().getModule("telegram_engine").callAttr("stop_monitor")
+    private fun requestMonitorStop() {
+        if (!running.get()) return
+        stopRequested.set(true)
+        Thread({
+            repeat(60) {
+                if (!running.get()) return@Thread
+                try {
+                    if (Python.isStarted()) {
+                        val accepted = Python.getInstance()
+                            .getModule("telegram_engine")
+                            .callAttr("stop_monitor").toBoolean()
+                        if (accepted) return@Thread
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Очікування запуску Python для зупинки", e)
+                }
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
             }
-        } catch (_: Exception) { }
-        stopSelf()
+            Log.w(TAG, "Не вдалося передати команду зупинки Python")
+        }, "NasheSvitloStop").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     @Suppress("DEPRECATION")
-    private fun notification(message: String): Notification {
+    private fun notification(message: String, ongoing: Boolean = true): Notification {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
             else Notification.Builder(this)
         return builder.setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Nashe Svitlo Monitor")
             .setContentText(message)
-            .setOngoing(true)
+            .setOngoing(ongoing)
             .build()
     }
 
-    private fun updateNotification(message: String) {
+    private fun updateNotification(message: String, ongoing: Boolean = true) {
         notificationState = message
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification(notificationState))
+            .notify(NOTIFICATION_ID, notification(notificationState, ongoing))
     }
 
     override fun onDestroy() {

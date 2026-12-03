@@ -20,8 +20,12 @@ class MainActivity : Activity() {
 
         @JvmStatic
         fun updateMonitorStatus(message: String) {
-            Handler(Looper.getMainLooper()).post {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
                 activeInstance?.showMonitorStatus(message)
+            } else {
+                Handler(Looper.getMainLooper()).post {
+                    activeInstance?.showMonitorStatus(message)
+                }
             }
         }
     }
@@ -289,8 +293,10 @@ class MainActivity : Activity() {
         monitorToggle = Button(this).apply {
             setOnClickListener {
                 if (MonitorService.isRunning()) {
-                    stopService(Intent(this@MainActivity, MonitorService::class.java))
-                    MonitorService.updateStatus("Моніторинг зупинено")
+                    val intent = Intent(this@MainActivity, MonitorService::class.java).apply {
+                        action = MonitorService.ACTION_STOP
+                    }
+                    startService(intent)
                 } else {
                     val config = saveSettings(saved.deviceId) ?: return@setOnClickListener
                     saveTelegramCredentials() ?: return@setOnClickListener

@@ -1209,8 +1209,10 @@ class Monitor:
         for entity in self.source_entities:
             chat_id = str(entity.id)
             if chat_id not in self.last_ids:
-                latest = await self.user.get_messages(entity, limit=1)
-                self.last_ids[chat_id] = latest[0].id if latest else 0
+                recent = await self.user.get_messages(entity, limit=20)
+                self.last_ids[chat_id] = min(
+                    (int(message.id) for message in recent), default=1
+                ) - 1
         _save(FILES["last_ids"], self.last_ids)
 
         _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
