@@ -194,15 +194,12 @@ def _timeline_color(segment_start, segment_end, date_value, now, emergency_activ
         return "#FF9999"
 
     current = now.hour * 60 + now.minute
-    current_half_hour = (current // 30) * 30
 
-    if segment_end <= current_half_hour:
+    if segment_end <= current:
         return "#20B2AA"
     if segment_start <= current < segment_end:
         return "#8A2BE2"
     return "#FF9999"
-
-
 
 def _render_timeline(date_text, schedule, output_path, emergency_active=False):
     """Створює PNG шкали за допомогою Android Canvas."""
@@ -784,72 +781,71 @@ class Monitor:
             await self._refresh_timeline_images_locked()
 
     async def _refresh_timeline_images_locked(self):
-        for record in list(self.timeline_messages):
+        records = list(self.timeline_messages)
+        _status(f"Оновлення фотографій шкал: записів {len(records)}")
+        updated = skipped = failed = 0
+
+        for record in records:
             if _stop_event.is_set():
                 break
-            if not record.get("photo_id"):
+
+            text_id = record.get("text_id", record.get("id", "?"))
+            photo_value = record.get("photo_id")
+
+            if not photo_value:
+                skipped += 1
+                _status(f"Шкалу {text_id}: немає photo_id, пропускаю")
                 continue
 
-            photo_id = int(record["photo_id"])
-            text_id = int(record.get("text_id", record["id"]))
-            image_path = DATA_DIR / f"timeline_{photo_id}.png"
-
             try:
+                photo_id = int(photo_value)
+                image_path = DATA_DIR / f"timeline_{photo_id}.png"
                 photo_message = await self.bot.get_messages(
                     self.bot_target_entity, ids=photo_id
                 )
+
                 if not photo_message or not getattr(photo_message, "photo", None):
-                    _status(
-                        f"Шкалу {text_id}: фото {photo_id} не знайдено. "
-                        "Нове окреме фото не створюю."
-                    )
+                    skipped += 1
+                    _status(f"Шкалу {text_id}: фото {photo_id} недоступне в Telegram")
                     continue
 
                 _render_timeline(
-                    str(record["date"]),
-                    record["schedule"],
-                    image_path,
-                    self.emergency_active
+                    str(record["date"]), record["schedule"],
+                    image_path, self.emergency_active
                 )
 
                 for attempt in range(3):
                     try:
                         await self.bot.edit_message(
-                            self.bot_target_entity,
-                            photo_id,
+                            self.bot_target_entity, photo_id,
                             file=str(image_path)
                         )
-                        _status(
-                            f"Шкалу {text_id}: фото {photo_id} замінено на місці"
-                        )
+                        updated += 1
+                        _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
                         break
                     except Exception as exc:
-                        if type(exc).__name__ == "MessageNotModifiedError":
-                            _status(
-                                f"Шкалу {text_id}: фото {photo_id} вже актуальне"
-                            )
+                        name = type(exc).__name__
+                        if name == "MessageNotModifiedError":
+                            skipped += 1
+                            _status(f"Шкалу {text_id}: фото {photo_id} вже актуальне")
                             break
-                        if type(exc).__name__ == "MessageIdInvalidError":
-                            _status(
-                                f"Шкалу {text_id}: фото {photo_id} більше недоступне"
-                            )
+                        if name == "MessageIdInvalidError":
+                            skipped += 1
+                            _status(f"Шкалу {text_id}: фото {photo_id} більше недоступне")
                             break
                         if attempt == 2:
-                            _status(
-                                f"Помилка оновлення шкали {text_id}: "
-                                f"{type(exc).__name__}: {exc}"
-                            )
                             raise
-                        else:
-                            await asyncio.sleep(5)
+                        await asyncio.sleep(5)
 
             except Exception as exc:
-                _status(
-                    f"Помилка перевірки фото шкали {text_id}: "
-                    f"{type(exc).__name__}: {exc}"
-                )
-                raise
+                failed += 1
+                _status(f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}")
+                continue
 
+        _status(
+            f"Оновлення фотографій завершено: "
+            f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
+        )
     async def _sync_timeline_history(self):
         _status("Синхронізація: сканую історію цільового каналу")
         saved_records = {
