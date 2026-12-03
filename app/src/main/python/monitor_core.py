@@ -691,6 +691,10 @@ class Monitor:
                             self.bot.start(bot_token=self.bot_token), timeout=30
                         )
 
+                error_file = DATA_DIR / "monitor_error.log"
+                if error_file.exists():
+                    error_file.write_text("", encoding="utf-8")
+
                 if was_disconnected:
                     await self._refresh_entities_and_handlers()
 
