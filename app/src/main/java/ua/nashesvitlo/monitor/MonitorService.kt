@@ -35,7 +35,7 @@ class MonitorService : Service() {
 
         @JvmStatic
         fun diagnosticLog(): String = synchronized(diagnosticEntries) {
-            diagnosticEntries.joinToString("\\n")
+            diagnosticEntries.joinToString("\n")
         }
 
         @JvmStatic
@@ -79,7 +79,6 @@ class MonitorService : Service() {
             ).format(java.util.Date())
             synchronized(diagnosticEntries) {
                 diagnosticEntries.addLast("$timestamp | $message")
-                while (diagnosticEntries.size > 200) diagnosticEntries.removeFirst()
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
@@ -164,7 +163,7 @@ class MonitorService : Service() {
             }
             updateStatus(message)
             updateNotification(message, message != "Зупинено" && !message.startsWith("Помилка:"))
-            stopForeground(false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
@@ -172,7 +171,7 @@ class MonitorService : Service() {
         if (stopRequested.getAndSet(false)) {
             updateStatus("Зупинено")
             updateNotification("Зупинено", false)
-            stopForeground(false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
@@ -220,7 +219,7 @@ class MonitorService : Service() {
     }
 
     private fun updateNotification(message: String, ongoing: Boolean = true) {
-        notificationState = message
+        notificationState = if (internetLost) "Інету ліхтар!" else "Моніторинг працює"
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, notification(notificationState, ongoing))
     }

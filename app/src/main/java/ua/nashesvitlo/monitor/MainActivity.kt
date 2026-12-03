@@ -30,14 +30,76 @@ class MainActivity : Activity() {
         }
     }
 
+    @Volatile private var diagnosticRefreshRunning = false
+    @Volatile private var diagnosticRefreshPending = false
+    @Volatile private var latestStatusMessage = "Моніторинг не працює"
+
     private fun showMonitorStatus(message: String) {
         if (!::status.isInitialized) return
-        status.text = "●  $message"
+        latestStatusMessage = message
+        val log = MonitorService.diagnosticLog()
+        status.text = "●  $message" + if (log.isBlank()) "" else "\n\n$log"
         status.setTextColor(
-            if (message.contains("помил", true)) 0xFFFF5555.toInt()
+            if (message.contains("помил", true) || message.contains("ліхтар", true))
+                0xFFFFC857.toInt()
             else green
         )
         if (::monitorToggle.isInitialized) updateMonitorToggle()
+        refreshFullDiagnostics()
+    }
+
+    private fun refreshFullDiagnostics() {
+        synchronized(this) {
+            diagnosticRefreshPending = true
+            if (diagnosticRefreshRunning) return
+            diagnosticRefreshRunning = true
+        }
+        Thread {
+            while (true) {
+                val message = synchronized(this) {
+                    diagnosticRefreshPending = false
+                    latestStatusMessage
+                }
+                val statusLog = MonitorService.diagnosticLog()
+                    .ifBlank { MonitorService.currentStatus() }
+                val pythonDiagnostics = try {
+                    TelegramRuntime.run {
+                        val module = com.chaquo.python.Python.getInstance()
+                            .getModule("telegram_engine")
+                        val errorLog = try {
+                            module.callAttr("monitor_error_log").toString()
+                        } catch (e: Exception) {
+                            "Не вдалося отримати monitor_error.log: ${e.message}"
+                        }
+                        val storageLog = try {
+                            module.callAttr("monitor_storage_diagnostics").toString()
+                        } catch (e: Exception) {
+                            "Не вдалося отримати діагностику сховища: ${e.message}"
+                        }
+                        "===== STORAGE DIAGNOSTICS =====\n$storageLog" +
+                            if (errorLog.isNotBlank()) {
+                                "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
+                            } else {
+                                "\n\nMONITOR_ERROR.LOG: файл відсутній або порожній"
+                            }
+                    }
+                } catch (e: Exception) {
+                    "Не вдалося отримати діагностику Python: ${e.message}"
+                }
+                runOnUiThread {
+                    if (activeInstance === this@MainActivity && ::status.isInitialized) {
+                        status.text = "●  $message\n\n$statusLog\n\n$pythonDiagnostics"
+                    }
+                }
+                val repeat = synchronized(this) {
+                    if (diagnosticRefreshPending) true else {
+                        diagnosticRefreshRunning = false
+                        false
+                    }
+                }
+                if (!repeat) break
+            }
+        }.start()
     }
 
     override fun onResume() {
@@ -128,10 +190,6 @@ class MainActivity : Activity() {
         mainScreen.addView(text("Система резервного моніторингу · версія 1.0.0", 13, muted, false).apply {
             setPadding(0, dp(5), 0, dp(22))
         })
-        mainScreen.addView(section("СТАН ПРИСТРОЮ"))
-        status = text("●  Моніторинг не запущено", 16, 0xFFFFC857.toInt(), true)
-        mainScreen.addView(card(status))
-
         mainScreen.addView(section("РОЛЬ ПРИСТРОЮ"))
         role = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
@@ -344,6 +402,28 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
         ))
         updateMonitorToggle()
+
+        mainScreen.addView(section("СТАН ПРИСТРОЮ"))
+        val statusScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            setBackgroundColor(panel)
+        }
+        status = text("●  Моніторинг не запущено", 13, 0xFFFFC857.toInt(), false).apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            gravity = Gravity.TOP or Gravity.START
+            setTextIsSelectable(true)
+        }
+        statusScroll.addView(status, ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        mainScreen.addView(statusScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ).apply {
+            topMargin = dp(4)
+        })
+        showMonitorStatus(MonitorService.currentStatus())
 
         root.addView(mainScreen, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
