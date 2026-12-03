@@ -818,6 +818,7 @@ class Monitor:
                 _status(
                     f"Діагностика фото {photo_id}: дата={record['date']}, "
                     f"час={datetime.now().strftime('%H:%M:%S')}, "
+                    f"розклад={record['schedule']!r}, "
                     f"PNG={len(image_data)} байт, SHA256={image_hash}"
                 )
 
