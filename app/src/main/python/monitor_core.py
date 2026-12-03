@@ -396,8 +396,7 @@ class Monitor:
 
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
-            str(image_path),
-            reply_to=text_message_id
+            str(image_path)
         )
         return int(text_message_id), int(photo_sent.id)
 
@@ -482,7 +481,7 @@ class Monitor:
 
             _status(
                 f"Розклад {existing_id}: фото поруч не знайдено, "
-                "надсилаю фото як відповідь на текст"
+                "надсилаю фото окремим повідомленням після тексту"
             )
             return await self._send_timeline_photo(
                 caption, schedule, date_value, existing_id
