@@ -60,11 +60,6 @@ class MonitorService : Service() {
                 internetLost = !(instance?.hasValidatedInternet() ?: false)
             } else if (value.contains("зупинено")) {
                 internetLost = false
-            } else if (
-                value.contains("з'єднання з telegram відновлено") ||
-                value.contains("моніторинг працює")
-            ) {
-                internetLost = false
             }
 
             val displayMessage = when {
@@ -96,6 +91,74 @@ class MonitorService : Service() {
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
+
+    private var networkCallbackRegistered = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: android.net.Network) {
+            Handler(Looper.getMainLooper()).post {
+                refreshInternetStatus()
+            }
+        }
+
+        override fun onCapabilitiesChanged(
+            network: android.net.Network,
+            capabilities: NetworkCapabilities
+        ) {
+            val manager = getSystemService(ConnectivityManager::class.java)
+            if (network == manager?.activeNetwork) {
+                refreshInternetStatus()
+            }
+        }
+    }
+
+    private fun registerNetworkMonitoring() {
+        if (networkCallbackRegistered) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                manager.registerDefaultNetworkCallback(networkCallback)
+            } else {
+                val request = android.net.NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                manager.registerNetworkCallback(request, networkCallback)
+            }
+            networkCallbackRegistered = true
+            refreshInternetStatus()
+            Log.i(TAG, "Незалежний моніторинг інтернету запущено")
+        } catch (e: Exception) {
+            Log.e(TAG, "Не вдалося запустити моніторинг інтернету", e)
+        }
+    }
+
+    private fun unregisterNetworkMonitoring() {
+        if (!networkCallbackRegistered) return
+        try {
+            getSystemService(ConnectivityManager::class.java)
+                ?.unregisterNetworkCallback(networkCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "Помилка зупинки моніторингу інтернету", e)
+        }
+        networkCallbackRegistered = false
+    }
+
+    @Synchronized
+    private fun refreshInternetStatus() {
+        val lost = !hasValidatedInternet()
+        if (internetLost == lost) return
+
+        internetLost = lost
+        val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
+        lastStatus = status
+
+        Log.i(TAG, "Стан інтернету змінився: $status")
+        Handler(Looper.getMainLooper()).post {
+            updateNotification(status)
+            MainActivity.updateMonitorStatus(status)
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     @Volatile private var monitorThread: Thread? = null
@@ -119,7 +182,6 @@ class MonitorService : Service() {
         }
         if (intent?.action == ACTION_START) {
             stopRequested.set(false)
-            internetLost = false
             lastStatus = "Моніторинг запускається"
         }
         val config = SettingsStore.load(this)
@@ -127,6 +189,7 @@ class MonitorService : Service() {
         val delay = intent?.getLongExtra(EXTRA_DELAY, config.backupDelaySeconds) ?: config.backupDelaySeconds
         val groups = intent?.getStringExtra(EXTRA_GROUPS) ?: config.groups
         startForeground(NOTIFICATION_ID, notification(notificationState))
+        registerNetworkMonitoring()
 
         if (running.compareAndSet(false, true)) {
             monitorThread = Thread({ Log.i(TAG, "Потік моніторингу запущено"); runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
@@ -237,6 +300,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
+        unregisterNetworkMonitoring()
         stopMonitorAndSelfIfRunning()
         if (instance === this) instance = null
         super.onDestroy()
