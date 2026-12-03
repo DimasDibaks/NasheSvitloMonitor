@@ -827,6 +827,57 @@ class Monitor:
                     f"PNG={len(image_data)} байт, SHA256={image_hash}"
                 )
 
+                if record.get("date") == datetime.now().strftime("%d.%m.%Y"):
+                    try:
+                        from java import jclass
+                        BitmapFactory = jclass("android.graphics.BitmapFactory")
+                        Color = jclass("android.graphics.Color")
+
+                        remote_path = DATA_DIR / f"telegram_check_{photo_id}.jpg"
+                        await self.bot.download_media(
+                            photo_message, file=str(remote_path)
+                        )
+
+                        sample_points = [
+                            (220, 189, "09:15"),
+                            (790, 189, "14:00"),
+                            (430, 314, "20:00"),
+                        ]
+
+                        for label, path in (
+                            ("LOCAL", image_path),
+                            ("TELEGRAM", remote_path),
+                        ):
+                            bitmap = BitmapFactory.decodeFile(str(path))
+                            if bitmap is None:
+                                _status(f"ПІКСЕЛІ {label}: PNG/JPG не декодовано")
+                                continue
+                            try:
+                                width = bitmap.getWidth()
+                                height = bitmap.getHeight()
+                                results = []
+                                for x, y, clock in sample_points:
+                                    sx = min(width - 1, round(x * width / 1010))
+                                    sy = min(height - 1, round(y * height / 445))
+                                    pixel = bitmap.getPixel(sx, sy)
+                                    rgb = (
+                                        f"#{Color.red(pixel):02X}"
+                                        f"{Color.green(pixel):02X}"
+                                        f"{Color.blue(pixel):02X}"
+                                    )
+                                    results.append(f"{clock}={rgb}")
+                                _status(
+                                    f"ПІКСЕЛІ {label}: {width}x{height} | "
+                                    + " | ".join(results)
+                                )
+                            finally:
+                                bitmap.recycle()
+                    except Exception as exc:
+                        _status(
+                            f"Помилка перевірки пікселів фото {photo_id}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+
                 for attempt in range(3):
                     try:
                         await self.bot.edit_message(
