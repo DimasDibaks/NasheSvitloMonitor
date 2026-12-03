@@ -701,9 +701,6 @@ class Monitor:
 
         while not _stop_event.is_set():
             try:
-                if self._internet_available is False:
-                    raise ConnectionError("Інтернет недоступний")
-
                 if not self.user.is_connected():
                     was_disconnected = True
                     _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
