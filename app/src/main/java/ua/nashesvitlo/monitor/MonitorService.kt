@@ -43,16 +43,7 @@ class MonitorService : Service() {
             val connectionLost =
                 value.contains("інтернет або з'єднання з telegram відсутнє") ||
                 value.contains("з'єднання telegram-бота відсутнє") ||
-                value.contains("не вдалося підключитися до telegram") ||
-                value.contains("недоступне") ||
-                value.contains("connectionerror") ||
-                value.contains("disconnected") ||
-                value.contains("cannot send requests") ||
-                value.contains("network") ||
-                value.contains("socket") ||
-                value.contains("timeout") ||
-                value.contains("connection reset") ||
-                value.contains("connection refused")
+                value.contains("інтернет або з'єднання з telegram недоступне")
 
             if (connectionLost) {
                 internetLost = true

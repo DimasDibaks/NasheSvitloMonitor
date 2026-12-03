@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import socket
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -327,15 +326,63 @@ def _schedule_signature(schedule):
     return hashlib.sha256(_norm("|".join(f"{k}:{v}" for k, v in sorted(schedule.items()))).encode("utf-8")).hexdigest()
 
 
-def _has_internet(timeout=2):
-    for address in (("1.1.1.1", 443), ("8.8.8.8", 53)):
-        try:
-            connection = socket.create_connection(address, timeout=timeout)
-            connection.close()
-            return True
-        except OSError:
-            continue
-    return False
+def _timeline_images_match(local_path, remote_path, schedule):
+    """Порівнює центри кольорових сегментів локального та Telegram-фото."""
+    from java import jclass
+
+    BitmapFactory = jclass("android.graphics.BitmapFactory")
+    Color = jclass("android.graphics.Color")
+    local = BitmapFactory.decodeFile(str(local_path))
+    remote = BitmapFactory.decodeFile(str(remote_path))
+
+    if local is None or remote is None:
+        if local is not None:
+            local.recycle()
+        if remote is not None:
+            remote.recycle()
+        return None
+
+    try:
+        local_width, local_height = local.getWidth(), local.getHeight()
+        remote_width, remote_height = remote.getWidth(), remote.getHeight()
+        if not local_width or not local_height or not remote_width or not remote_height:
+            return None
+
+        row_index = 0
+        samples = 0
+        for value in schedule.values():
+            for start, end in _parse_intervals(value):
+                boundaries = [start]
+                boundary = ((start // 30) + 1) * 30
+                while boundary < end:
+                    boundaries.append(boundary)
+                    boundary += 30
+                boundaries.append(end)
+
+                y = 64 + row_index * 125
+                for first, last in zip(boundaries, boundaries[1:]):
+                    x = 70 + ((first + last) / 2 - start) * 2
+                    lx = max(0, min(local_width - 1, round(x)))
+                    ly = max(0, min(local_height - 1, round(y)))
+                    rx = max(0, min(remote_width - 1, round(x * remote_width / local_width)))
+                    ry = max(0, min(remote_height - 1, round(y * remote_height / local_height)))
+
+                    a = local.getPixel(lx, ly)
+                    b = remote.getPixel(rx, ry)
+                    differences = (
+                        abs(Color.red(a) - Color.red(b)),
+                        abs(Color.green(a) - Color.green(b)),
+                        abs(Color.blue(a) - Color.blue(b)),
+                    )
+                    if max(differences) > 45:
+                        return False
+                    samples += 1
+                row_index += 1
+
+        return samples > 0
+    finally:
+        local.recycle()
+        remote.recycle()
 
 
 class Monitor:
@@ -681,21 +728,6 @@ class Monitor:
             f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
         )
 
-    async def _watch_internet(self):
-        loop = asyncio.get_running_loop()
-        while not _stop_event.is_set():
-            available = await loop.run_in_executor(None, _has_internet)
-            previous = self._internet_available
-            self._internet_available = available
-
-            if not available and previous is not False:
-                _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
-
-            try:
-                await asyncio.wait_for(_stop_event.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                pass
-
     async def _poll_sources(self):
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
@@ -743,9 +775,12 @@ class Monitor:
                         if _stop_event.is_set():
                             break
 
-                if was_disconnected:
+                error_file = DATA_DIR / "monitor_error.log"
+                had_error = error_file.exists()
+                if was_disconnected or had_error:
+                    error_file.unlink(missing_ok=True)
                     _status("З'єднання з Telegram відновлено")
-                    was_disconnected = False
+                was_disconnected = False
 
                 retry_index = 0
                 try:
@@ -765,7 +800,9 @@ class Monitor:
                     pass
                 details = traceback.format_exc()
                 (DATA_DIR / "monitor_error.log").write_text(
-                    details, encoding="utf-8"
+                    f"Час помилки: {datetime.now().isoformat(timespec='seconds')}\n"
+                    f"{details}",
+                    encoding="utf-8"
                 )
                 retry_delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
                 retry_index = min(retry_index + 1, len(retry_delays) - 1)
@@ -788,128 +825,153 @@ class Monitor:
     async def _refresh_timeline_images_locked(self):
         records = list(self.timeline_messages)
         _status(f"Оновлення фотографій шкал: записів {len(records)}")
-        updated = skipped = failed = 0
+        updated = restored = skipped = failed = 0
 
         for record in records:
             if _stop_event.is_set():
                 break
 
             text_id = record.get("text_id", record.get("id", "?"))
-            photo_value = record.get("photo_id")
-
-            if not photo_value:
-                skipped += 1
-                _status(f"Шкалу {text_id}: немає photo_id, пропускаю")
-                continue
+            old_photo_id = None
+            remote_path = None
 
             try:
-                photo_id = int(photo_value)
-                image_path = DATA_DIR / f"timeline_{photo_id}.png"
-                photo_message = await self.bot.get_messages(
-                    self.bot_target_entity, ids=photo_id
+                text_id = int(text_id)
+                text_message = await self.bot.get_messages(
+                    self.bot_target_entity, ids=text_id
+                )
+                if not text_message or not text_message.message:
+                    skipped += 1
+                    _status(f"Шкалу {text_id}: текст відсутній у Telegram, пропускаю")
+                    continue
+
+                date_text = str(record["date"])
+                schedule = record["schedule"]
+                date_value = datetime.strptime(date_text, "%d.%m.%Y").date()
+                photo_value = record.get("photo_id")
+                photo_message = None
+
+                if photo_value:
+                    old_photo_id = int(photo_value)
+                    photo_message = await self.bot.get_messages(
+                        self.bot_target_entity, ids=old_photo_id
+                    )
+
+                image_path = DATA_DIR / f"timeline_{text_id}.png"
+                _render_timeline(
+                    date_text, schedule, image_path, self.emergency_active
                 )
 
                 if not photo_message or not getattr(photo_message, "photo", None):
-                    skipped += 1
-                    _status(f"Шкалу {text_id}: фото {photo_id} недоступне в Telegram")
+                    sent_text_id, new_photo_id = await self._send_timeline_photo(
+                        text_message.message, schedule, date_value, text_id
+                    )
+                    record["text_id"] = int(sent_text_id)
+                    record["id"] = int(sent_text_id)
+                    record["photo_id"] = int(new_photo_id)
+                    _save(FILES["timelines"], self.timeline_messages)
+                    restored += 1
+                    _status(
+                        f"Шкалу {text_id}: відсутнє фото відновлено "
+                        f"новим фото {new_photo_id}"
+                    )
                     continue
 
-                _render_timeline(
-                    str(record["date"]), record["schedule"],
-                    image_path, self.emergency_active
-                )
-                image_data = image_path.read_bytes()
-                image_hash = hashlib.sha256(image_data).hexdigest()[:16]
-                _status(
-                    f"Діагностика фото {photo_id}: дата={record['date']}, "
-                    f"час={datetime.now().strftime('%H:%M:%S')}, "
-                    f"розклад={record['schedule']!r}, "
-                    f"PNG={len(image_data)} байт, SHA256={image_hash}"
-                )
-
-                if record.get("date") == datetime.now().strftime("%d.%m.%Y"):
-                    try:
-                        from java import jclass
-                        BitmapFactory = jclass("android.graphics.BitmapFactory")
-                        Color = jclass("android.graphics.Color")
-
-                        remote_path = DATA_DIR / f"telegram_check_{photo_id}.jpg"
-                        await self.bot.download_media(
-                            photo_message, file=str(remote_path)
+                remote_path = DATA_DIR / f"telegram_check_{text_id}.jpg"
+                matches = None
+                try:
+                    await self.bot.download_media(
+                        photo_message, file=str(remote_path)
+                    )
+                    if remote_path.exists() and remote_path.stat().st_size:
+                        matches = _timeline_images_match(
+                            image_path, remote_path, schedule
                         )
+                except Exception as exc:
+                    _status(
+                        f"Шкалу {text_id}: не вдалося порівняти фото: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                finally:
+                    if remote_path and remote_path.exists():
+                        remote_path.unlink(missing_ok=True)
 
-                        sample_points = [
-                            (220, 189, "09:15"),
-                            (790, 189, "14:00"),
-                            (430, 314, "20:00"),
-                        ]
+                if matches is True:
+                    skipped += 1
+                    _status(f"Шкалу {text_id}: фото {old_photo_id} актуальне")
+                    continue
 
-                        for label, path in (
-                            ("LOCAL", image_path),
-                            ("TELEGRAM", remote_path),
-                        ):
-                            bitmap = BitmapFactory.decodeFile(str(path))
-                            if bitmap is None:
-                                _status(f"ПІКСЕЛІ {label}: PNG/JPG не декодовано")
-                                continue
-                            try:
-                                width = bitmap.getWidth()
-                                height = bitmap.getHeight()
-                                results = []
-                                for x, y, clock in sample_points:
-                                    sx = min(width - 1, round(x * width / 1010))
-                                    sy = min(height - 1, round(y * height / 445))
-                                    pixel = bitmap.getPixel(sx, sy)
-                                    rgb = (
-                                        f"#{Color.red(pixel):02X}"
-                                        f"{Color.green(pixel):02X}"
-                                        f"{Color.blue(pixel):02X}"
-                                    )
-                                    results.append(f"{clock}={rgb}")
-                                _status(
-                                    f"ПІКСЕЛІ {label}: {width}x{height} | "
-                                    + " | ".join(results)
-                                )
-                            finally:
-                                bitmap.recycle()
+                if matches is False:
+                    sent = await self.bot.send_file(
+                        self.bot_target_entity,
+                        str(image_path),
+                        reply_to=text_id
+                    )
+                    new_photo_id = int(sent.id)
+                    record["photo_id"] = new_photo_id
+                    _save(FILES["timelines"], self.timeline_messages)
+
+                    try:
+                        await self.bot.delete_messages(
+                            self.bot_target_entity, [old_photo_id]
+                        )
                     except Exception as exc:
                         _status(
-                            f"Помилка перевірки пікселів фото {photo_id}: "
+                            f"Шкалу {text_id}: нове фото збережено, "
+                            f"старе {old_photo_id} не видалено: "
                             f"{type(exc).__name__}: {exc}"
                         )
 
-                for attempt in range(3):
-                    try:
-                        await self.bot.edit_message(
-                            self.bot_target_entity, photo_id,
-                            file=str(image_path)
+                    updated += 1
+                    _status(
+                        f"Шкалу {text_id}: фото замінено "
+                        f"{old_photo_id} → {new_photo_id}"
+                    )
+                    continue
+
+                try:
+                    await self.bot.edit_message(
+                        self.bot_target_entity, old_photo_id,
+                        file=str(image_path)
+                    )
+                    updated += 1
+                    _status(f"Шкалу {text_id}: фото {old_photo_id} оновлено")
+                except Exception as exc:
+                    if type(exc).__name__ == "MessageNotModifiedError":
+                        skipped += 1
+                        _status(
+                            f"Шкалу {text_id}: Telegram вважає фото "
+                            f"{old_photo_id} незміненим; порівняння недоступне"
                         )
-                        updated += 1
-                        _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
-                        break
-                    except Exception as exc:
-                        name = type(exc).__name__
-                        if name == "MessageNotModifiedError":
-                            skipped += 1
-                            _status(f"Шкалу {text_id}: фото {photo_id} вже актуальне")
-                            break
-                        if name == "MessageIdInvalidError":
-                            skipped += 1
-                            _status(f"Шкалу {text_id}: фото {photo_id} більше недоступне")
-                            break
-                        if attempt == 2:
-                            raise
-                        await asyncio.sleep(5)
+                    elif type(exc).__name__ == "MessageIdInvalidError":
+                        sent = await self.bot.send_file(
+                            self.bot_target_entity,
+                            str(image_path),
+                            reply_to=text_id
+                        )
+                        new_photo_id = int(sent.id)
+                        record["photo_id"] = new_photo_id
+                        _save(FILES["timelines"], self.timeline_messages)
+                        restored += 1
+                        _status(
+                            f"Шкалу {text_id}: недоступне фото замінено "
+                            f"на {new_photo_id}"
+                        )
+                    else:
+                        raise
 
             except Exception as exc:
                 failed += 1
-                _status(f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}")
-                continue
+                _status(
+                    f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}"
+                )
 
+        _save(FILES["timelines"], self.timeline_messages)
         _status(
-            f"Оновлення фотографій завершено: "
-            f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
+            f"Оновлення фотографій завершено: оновлено {updated}, "
+            f"відновлено {restored}, пропущено {skipped}, помилок {failed}"
         )
+
     async def _sync_timeline_history(self):
         _status("Синхронізація: сканую історію цільового каналу")
         saved_records = {
@@ -1254,10 +1316,11 @@ class Monitor:
         if self.emergency_active and self.emergency_pin:
             await self._pin_message(self.emergency_pin)
 
-        _status("Синхронізацію всієї історії пропущено")
+        _status("Синхронізація: перевіряю історію шкал у цільовому каналі")
+        await self._sync_timeline_history()
         _status("Синхронізація: оновлюю фотографії збережених шкал")
         await self._refresh_timeline_images()
-        _status("Синхронізація: перевірку збережених шкал завершено")
+        _status("Синхронізація: перевірку та відновлення фото завершено")
 
         for entity in self.source_entities:
             chat_id = str(entity.id)
@@ -1278,13 +1341,10 @@ class Monitor:
         poll_task = None
         pin_task = None
         timeline_task = None
-        internet_task = None
-
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
 
         try:
-            internet_task = asyncio.create_task(self._watch_internet())
             while not _stop_event.is_set():
                 try:
                     await self._initialize_monitor()
@@ -1355,7 +1415,7 @@ class Monitor:
                 _stop_event.set()
 
             tasks = [
-                task for task in (poll_task, pin_task, timeline_task, internet_task)
+                task for task in (poll_task, pin_task, timeline_task)
                 if task is not None
             ]
             for task in tasks:
