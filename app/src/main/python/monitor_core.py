@@ -140,6 +140,10 @@ def _is_emergency_cancel(text):
         "скасовані аварійні відключення",
         "аварійні відключення світла скасовано",
         "аварійні відключення світла скасовані",
+        "екстрені відключення світла у києві скасовані",
+        "аварійні відключення світла у києві скасовані",
+        "екстрені відключення світла у києві скасовано",
+        "аварійні відключення світла у києві скасовано",
         "графіки відключень скасовано",
         "графіки відключень скасовані",
     )
@@ -148,31 +152,19 @@ def _is_emergency_cancel(text):
 
 def _extract_group_schedule(text, groups):
     result = {}
-    lines = (text or "").splitlines()
-    for group in groups:
-        escaped = re.escape(str(group))
-        pattern = re.compile(
-            rf"^\s*(?:група|групи)\s*{escaped}(?![\d.])\s*[:：]?\s*$",
-            re.I
-        )
-        for index, line in enumerate(lines):
-            if not pattern.match(line):
+    for line in (text or "").splitlines():
+        for group in groups:
+            escaped = re.escape(str(group))
+            pattern = re.compile(
+                rf"^\s*>?\s*(?:група|групи)\s*{escaped}(?![\d.])\s*[:：]\s*(.*?)\s*$",
+                re.I
+            )
+            match = pattern.match(line)
+            if not match:
                 continue
-            parts = []
-            for following in lines[index + 1:]:
-                if re.match(r"^\s*(?:група|групи)\s*\d+", following, re.I):
-                    break
-                if not following.strip():
-                    continue
-                if re.search(r"\d{1,2}(?::[0-5]\d)?\s*[–—-]\s*\d{1,2}", following):
-                    parts.append(following.strip())
-                elif parts:
-                    break
-            if parts:
-                value = " ".join(parts)
-                if _parse_intervals(value):
-                    result[str(group)] = value
-                    break
+            value = match.group(1).strip()
+            if _parse_intervals(value):
+                result[str(group)] = value
     return result
 
 
@@ -349,6 +341,7 @@ class Monitor:
         self.user = TelegramClient(str(SESSION_DIR / "user_session"), self.api_id, self.api_hash)
         self.bot = TelegramClient(str(SESSION_DIR / "bot_session"), self.api_id, self.api_hash)
         self.source_entities = []
+        self.source_handlers = []
         self.target_entity = None
         self.bot_target_entity = None
         self.processed = _load(FILES["processed"], {})
@@ -524,15 +517,14 @@ class Monitor:
                 f"{weekday}, {date_value.strftime('%d.%m.%Y')}",
             ]
             for group, value in schedule.items():
-                parts = [
-                    part.strip()
-                    for part in re.split(r"[,;\n]+", value)
-                    if part.strip()
-                ]
-                short_lines.append(f"Група {group}:")
+                parts = re.findall(
+                    r"\d{1,2}(?::[0-5]\d)?\s*[–—-]\s*\d{1,2}(?::[0-5]\d)?",
+                    value
+                )
+                short_lines.append(f"Група {group}!")
                 short_lines.extend(
-                    f"- {part}{',' if index < len(parts) - 1 else '.'}"
-                    for index, part in enumerate(parts)
+                    f"Інтервал {index} - {part.strip()}"
+                    for index, part in enumerate(parts, 1)
                 )
             caption = "\n".join(short_lines)
 
@@ -616,20 +608,63 @@ class Monitor:
             self.processed[key] = True
             _save(FILES["processed"], self.processed)
 
+    async def _refresh_entities_and_handlers(self):
+        target_entity = await self.user.get_entity(self.target)
+        bot_target_entity = await self.bot.get_entity(self.target)
+        source_entities = [
+            await self.user.get_entity(item) for item in self.sources
+        ]
+
+        new_handlers = []
+        try:
+            for entity in source_entities:
+                async def handler(event, source=entity):
+                    await self.process_message(
+                        event.message,
+                        getattr(source, "title", None)
+                        or getattr(source, "username", None)
+                        or str(source.id)
+                    )
+
+                event_filter = events.NewMessage(chats=entity)
+                new_handlers.append(handler)
+                self.user.add_event_handler(handler, event_filter)
+        except Exception:
+            for handler in new_handlers:
+                self.user.remove_event_handler(handler)
+            raise
+
+        old_handlers = self.source_handlers
+
+        for handler in old_handlers:
+            self.user.remove_event_handler(handler)
+
+        self.source_handlers = new_handlers
+        self.target_entity = target_entity
+        self.bot_target_entity = bot_target_entity
+        self.source_entities = source_entities
+
+        _status(
+            f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
+        )
+
     async def _poll_sources(self):
-        retry_delay = 5
+        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_index = 0
         was_disconnected = False
 
         while not _stop_event.is_set():
             try:
                 if not self.user.is_connected():
-                    _status("Втрачено з'єднання Telegram-акаунта. Перепідключення...")
+                    was_disconnected = True
+                    _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
                     await asyncio.wait_for(self.user.connect(), timeout=20)
                     if not await self.user.is_user_authorized():
                         raise RuntimeError("Telegram-акаунт не авторизований")
 
                 if not self.bot.is_connected():
-                    _status("Перепідключення Telegram-бота...")
+                    was_disconnected = True
+                    _status("З'єднання Telegram-бота відсутнє. Перепідключення...")
                     await asyncio.wait_for(self.bot.connect(), timeout=20)
                     if not await self.bot.is_user_authorized():
                         await asyncio.wait_for(
@@ -637,8 +672,7 @@ class Monitor:
                         )
 
                 if was_disconnected:
-                    _status("З'єднання з Telegram відновлено")
-                    was_disconnected = False
+                    await self._refresh_entities_and_handlers()
 
                 for entity in self.source_entities:
                     chat_id = str(entity.id)
@@ -661,21 +695,40 @@ class Monitor:
                         self.last_ids[chat_id] = max(last_id, newest)
                         _save(FILES["last_ids"], self.last_ids)
 
-                retry_delay = 5
+                if was_disconnected:
+                    _status("З'єднання з Telegram відновлено")
+                    was_disconnected = False
+
+                retry_index = 0
                 await asyncio.sleep(30)
 
             except Exception as exc:
                 was_disconnected = True
+                try:
+                    await self.user.disconnect()
+                except Exception:
+                    pass
+                try:
+                    await self.bot.disconnect()
+                except Exception:
+                    pass
                 details = traceback.format_exc()
                 (DATA_DIR / "monitor_error.log").write_text(
                     details, encoding="utf-8"
                 )
+                retry_delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
+                retry_index = min(retry_index + 1, len(retry_delays) - 1)
                 _status(
-                    f"Помилка опитування ({type(exc).__name__}): {exc!r}. "
-                    f"Повтор через {retry_delay} с."
+                    f"Інтернет або з'єднання з Telegram недоступне. "
+                    f"Помилка: {type(exc).__name__}: {exc!r}. "
+                    f"Наступна спроба через {retry_delay} с."
                 )
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(retry_delay * 2, 60)
+                try:
+                    await asyncio.wait_for(
+                        _stop_event.wait(), timeout=retry_delay
+                    )
+                except asyncio.TimeoutError:
+                    pass
 
 
     async def _refresh_timeline_images(self):
@@ -738,6 +791,7 @@ class Monitor:
                                 f"Помилка оновлення шкали {text_id}: "
                                 f"{type(exc).__name__}: {exc}"
                             )
+                            raise
                         else:
                             await asyncio.sleep(5)
 
@@ -746,6 +800,7 @@ class Monitor:
                     f"Помилка перевірки фото шкали {text_id}: "
                     f"{type(exc).__name__}: {exc}"
                 )
+                raise
 
     async def _sync_timeline_history(self):
         _status("Синхронізація: сканую історію цільового каналу")
@@ -799,15 +854,9 @@ class Monitor:
                     None
                 )
                 if saved_photo is None:
-                    try:
-                        saved_photo = await self.user.get_messages(
-                            self.target_entity, ids=saved_photo_id
-                        )
-                    except Exception as exc:
-                        _status(
-                            f"Не вдалося перевірити фото {saved_photo_id}: "
-                            f"{type(exc).__name__}: {exc}"
-                        )
+                    saved_photo = await self.user.get_messages(
+                        self.target_entity, ids=saved_photo_id
+                    )
                 if saved_photo and getattr(saved_photo, "photo", None):
                     photo_id = saved_photo_id
 
@@ -827,15 +876,9 @@ class Monitor:
                     f"Шкала {text_id}: фото відсутнє, "
                     "створюю фото-відповідь на текст"
                 )
-                try:
-                    _, photo_id = await self._send_timeline_photo(
-                        text, schedule, date_value, text_id
-                    )
-                except Exception as exc:
-                    _status(
-                        f"Не вдалося відновити фото шкали {text_id}: "
-                        f"{type(exc).__name__}: {exc}"
-                    )
+                _, photo_id = await self._send_timeline_photo(
+                    text, schedule, date_value, text_id
+                )
 
             records.append({
                 "id": text_id,
@@ -858,14 +901,43 @@ class Monitor:
         )
 
     async def _update_timeline_images(self):
+        retry_delays = [30, 60, 120, 180, 240, 300]
+
         while not _stop_event.is_set():
             now = datetime.now().timestamp()
             delay = (-now) % 1800
             if delay:
-                await asyncio.sleep(delay)
+                try:
+                    await asyncio.wait_for(_stop_event.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+
             if _stop_event.is_set():
                 break
-            await self._refresh_timeline_images()
+
+            retry_index = 0
+            while not _stop_event.is_set():
+                try:
+                    await self._refresh_timeline_images()
+                    break
+                except Exception as exc:
+                    retry_delay = retry_delays[
+                        min(retry_index, len(retry_delays) - 1)
+                    ]
+                    retry_index = min(
+                        retry_index + 1, len(retry_delays) - 1
+                    )
+                    _status(
+                        f"Помилка оновлення фотографій шкал: "
+                        f"{type(exc).__name__}: {exc!r}. "
+                        f"Наступна спроба через {retry_delay} с."
+                    )
+                    try:
+                        await asyncio.wait_for(
+                            _stop_event.wait(), timeout=retry_delay
+                        )
+                    except asyncio.TimeoutError:
+                        pass
 
     def _latest_schedule_message_id(self):
         records = []
@@ -900,40 +972,62 @@ class Monitor:
                 pass
 
     async def _pin_daily_message(self):
+        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_index = 0
+
         while not _stop_event.is_set():
             try:
                 today = datetime.now().strftime("%d.%m.%Y")
                 message_id = self.daily_messages.get(today)
+
                 if (
                     not self.emergency_active
                     and message_id
                     and int(message_id) != int(self.last_pinned or 0)
                 ):
                     await self._pin_message(message_id)
+                    retry_index = 0
+                    delay = 20
+                else:
+                    delay = 20
+
             except Exception as exc:
-                _status(f"Помилка закріплення: {exc}")
-            await asyncio.sleep(20)
+                delay = retry_delays[
+                    min(retry_index, len(retry_delays) - 1)
+                ]
+                retry_index = min(
+                    retry_index + 1, len(retry_delays) - 1
+                )
+                _status(
+                    f"Помилка закріплення: "
+                    f"{type(exc).__name__}: {exc!r}. "
+                    f"Наступна спроба через {delay} с."
+                )
+
+            try:
+                await asyncio.wait_for(
+                    _stop_event.wait(), timeout=delay
+                )
+            except asyncio.TimeoutError:
+                pass
 
     async def _restore_emergency_state(self):
         latest_event = None
 
         for entity in self.source_entities:
-            try:
-                async for message in self.user.iter_messages(entity, limit=500):
-                    text = getattr(message, "message", "") or ""
-                    if _is_emergency_cancel(text):
-                        state = False
-                    elif _is_emergency(text):
-                        state = True
-                    else:
-                        continue
+            async for message in self.user.iter_messages(entity, limit=500):
+                text = getattr(message, "message", "") or ""
+                if _is_emergency_cancel(text):
+                    state = False
+                elif _is_emergency(text):
+                    state = True
+                else:
+                    continue
 
-                    event_time = message.date.timestamp()
-                    if latest_event is None or event_time > latest_event[0]:
-                        latest_event = (event_time, state, message.id)
-                    break
-            except Exception as exc:
-                _status(f"Помилка перевірки екстреного стану: {exc}")
+                event_time = message.date.timestamp()
+                if latest_event is None or event_time > latest_event[0]:
+                    latest_event = (event_time, state, message.id)
+                break
 
         if latest_event is None:
             _status(
@@ -950,96 +1044,44 @@ class Monitor:
             f"повідомлення джерела {latest_event[2]}"
         )
 
-    async def run(self):
-        global _stop_event, _active_loop, _active_monitor
-        _stop_event = asyncio.Event()
-        _active_loop = asyncio.get_running_loop()
-        _active_monitor = self
-        poll_task = None
-        pin_task = None
-        timeline_task = None
-        try:
-            _status('Діагностика: підключаю Telegram-акаунт')
-            await self.user.connect()
-            _status('Діагностика: Telegram-акаунт підключено')
-            if not await self.user.is_user_authorized():
-                raise RuntimeError("Telegram-акаунт не авторизований. Спочатку заверши вхід у застосунку.")
-            _status('Діагностика: запускаю Telegram-бота')
-            await self.bot.start(bot_token=self.bot_token)
-            self.bot_id = int((await self.bot.get_me()).id)
-            _status(f'Діагностика: Telegram-бот запущено · ID: {self.bot_id}')
-            _status('Діагностика: шукаю цільовий канал')
-            self.target_entity = await self.user.get_entity(self.target)
-            self.bot_target_entity = await self.bot.get_entity(self.target)
-            _status('Діагностика: цільовий канал знайдено')
-            _status('Діагностика: перевіряю збережені фото шкал')
-            for record in list(self.timeline_messages)[-30:]:
-                try:
-                    text_id = int(record.get("text_id", record.get("id", 0)))
-                    photo_id = int(record.get("photo_id", 0))
-                    text_msg = await self.bot.get_messages(
-                        self.bot_target_entity, ids=text_id
-                    ) if text_id else None
-                    photo_msg = await self.bot.get_messages(
-                        self.bot_target_entity, ids=photo_id
-                    ) if photo_id else None
-                    text_ok = bool(text_msg and text_msg.message)
-                    photo_ok = bool(photo_msg and getattr(photo_msg, "photo", None))
-                    sender = getattr(photo_msg, "sender_id", None) if photo_msg else None
-                    _status(
-                        f"Перевірка шкали: текст {text_id} "
-                        f"{'OK' if text_ok else 'НЕ ЗНАЙДЕНО'}; "
-                        f"фото {photo_id} "
-                        f"{'OK' if photo_ok else 'НЕ ЗНАЙДЕНО'}; автор={sender}"
+    async def _connect_initial_clients(self):
+        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_index = 0
+
+        while not _stop_event.is_set():
+            try:
+                _status("Діагностика: підключаю Telegram-акаунт")
+                if not self.user.is_connected():
+                    await asyncio.wait_for(self.user.connect(), timeout=20)
+
+                if not await self.user.is_user_authorized():
+                    raise RuntimeError(
+                        "Telegram-акаунт не авторизований. "
+                        "Спочатку заверши вхід у застосунку."
                     )
-                except Exception as exc:
-                    _status(
-                        f"Перевірка шкали {record.get('id')}: "
-                        f"{type(exc).__name__}: {exc}"
+
+                _status("Діагностика: Telegram-акаунт підключено")
+                _status("Діагностика: запускаю Telegram-бота")
+                if not self.bot.is_connected():
+                    await asyncio.wait_for(
+                        self.bot.start(bot_token=self.bot_token),
+                        timeout=30
                     )
-            _status('Діагностика: перевірку фото завершено')
-            _status('Діагностика: шукаю канали-джерела')
-            self.source_entities = [await self.user.get_entity(item) for item in self.sources]
-            _status(f'Діагностика: знайдено джерел: {len(self.source_entities)}')
-            await self._restore_emergency_state()
-            if self.emergency_active and self.emergency_pin:
-                await self._pin_message(self.emergency_pin)
-            _status("Синхронізацію всієї історії пропущено")
-            _status("Синхронізація: оновлюю фотографії збережених шкал")
-            await self._refresh_timeline_images()
-            _status("Синхронізація: перевірку збережених шкал завершено")
-            _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
+                elif not await self.bot.is_user_authorized():
+                    await asyncio.wait_for(
+                        self.bot.start(bot_token=self.bot_token),
+                        timeout=30
+                    )
 
-            # Register live handlers and poll missed messages every 30 seconds.
-            for entity in self.source_entities:
-                async def handler(event, source=entity):
-                    await self.process_message(event.message,
-                        getattr(source, "title", None) or getattr(source, "username", None) or str(source.id))
-                self.user.add_event_handler(handler, events.NewMessage(chats=entity))
+                return
 
-            # On a fresh installation, start from the current latest source IDs;
-            # do not replay old channel history on first launch.
-            for entity in self.source_entities:
-                chat_id = str(entity.id)
-                if chat_id not in self.last_ids:
-                    latest = await self.user.get_messages(entity, limit=1)
-                    self.last_ids[chat_id] = latest[0].id if latest else 0
-            _save(FILES["last_ids"], self.last_ids)
+            except RuntimeError as exc:
+                if "не авторизований" in str(exc):
+                    raise
+                error = exc
+            except Exception as exc:
+                error = exc
 
-            poll_task = asyncio.create_task(self._poll_sources())
-            pin_task = asyncio.create_task(self._pin_daily_message())
-            timeline_task = asyncio.create_task(self._update_timeline_images())
-            _status("Моніторинг працює")
-            await self.user.run_until_disconnected()
-        finally:
-            if _stop_event is not None:
-                _stop_event.set()
-            tasks = [task for task in (poll_task, pin_task, timeline_task) if task is not None]
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            # Setup may fail at any point, so disconnect both clients defensively.
             try:
                 await self.user.disconnect()
             except Exception:
@@ -1048,6 +1090,177 @@ class Monitor:
                 await self.bot.disconnect()
             except Exception:
                 pass
+
+            delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
+            retry_index = min(retry_index + 1, len(retry_delays) - 1)
+            _status(
+                f"Не вдалося підключитися до Telegram: "
+                f"{type(error).__name__}: {error!r}. "
+                f"Наступна спроба через {delay} с."
+            )
+
+            try:
+                await asyncio.wait_for(_stop_event.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _initialize_monitor(self):
+        await self._connect_initial_clients()
+        if _stop_event.is_set():
+            return
+
+        self.bot_id = int((await self.bot.get_me()).id)
+        _status(f'Діагностика: Telegram-бот запущено · ID: {self.bot_id}')
+        _status('Діагностика: оновлюю канали та обробники')
+        await self._refresh_entities_and_handlers()
+        _status('Діагностика: цільовий канал і джерела знайдено')
+
+        _status('Діагностика: перевіряю збережені фото шкал')
+        for record in list(self.timeline_messages)[-30:]:
+            try:
+                text_id = int(record.get("text_id", record.get("id", 0)))
+                photo_id = int(record.get("photo_id", 0))
+                text_msg = await self.bot.get_messages(
+                    self.bot_target_entity, ids=text_id
+                ) if text_id else None
+                photo_msg = await self.bot.get_messages(
+                    self.bot_target_entity, ids=photo_id
+                ) if photo_id else None
+                text_ok = bool(text_msg and text_msg.message)
+                photo_ok = bool(photo_msg and getattr(photo_msg, "photo", None))
+                sender = getattr(photo_msg, "sender_id", None) if photo_msg else None
+                _status(
+                    f"Перевірка шкали: текст {text_id} "
+                    f"{'OK' if text_ok else 'НЕ ЗНАЙДЕНО'}; "
+                    f"фото {photo_id} "
+                    f"{'OK' if photo_ok else 'НЕ ЗНАЙДЕНО'}; автор={sender}"
+                )
+            except Exception as exc:
+                _status(
+                    f"Перевірка шкали {record.get('id')}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+        _status('Діагностика: перевірку фото завершено')
+        await self._restore_emergency_state()
+        if self.emergency_active and self.emergency_pin:
+            await self._pin_message(self.emergency_pin)
+
+        _status("Синхронізацію всієї історії пропущено")
+        _status("Синхронізація: оновлюю фотографії збережених шкал")
+        await self._refresh_timeline_images()
+        _status("Синхронізація: перевірку збережених шкал завершено")
+
+        for entity in self.source_entities:
+            chat_id = str(entity.id)
+            if chat_id not in self.last_ids:
+                latest = await self.user.get_messages(entity, limit=1)
+                self.last_ids[chat_id] = latest[0].id if latest else 0
+        _save(FILES["last_ids"], self.last_ids)
+
+        _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
+
+    async def run(self):
+        global _stop_event, _active_loop, _active_monitor
+        _stop_event = asyncio.Event()
+        _active_loop = asyncio.get_running_loop()
+        _active_monitor = self
+        poll_task = None
+        pin_task = None
+        timeline_task = None
+
+        retry_delays = [30, 60, 120, 180, 240, 300]
+        retry_index = 0
+
+        try:
+            while not _stop_event.is_set():
+                try:
+                    await self._initialize_monitor()
+                    break
+                except RuntimeError as exc:
+                    if "не авторизований" in str(exc):
+                        raise
+                    error = exc
+                except Exception as exc:
+                    error = exc
+
+                if _stop_event.is_set():
+                    break
+
+                try:
+                    await self.user.disconnect()
+                except Exception:
+                    pass
+                try:
+                    await self.bot.disconnect()
+                except Exception:
+                    pass
+
+                delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
+                retry_index = min(retry_index + 1, len(retry_delays) - 1)
+                _status(
+                    f"Помилка початкової підготовки: "
+                    f"{type(error).__name__}: {error!r}. "
+                    f"Повторна ініціалізація через {delay} с."
+                )
+
+                try:
+                    await asyncio.wait_for(_stop_event.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
+
+            if _stop_event.is_set():
+                return
+
+            poll_task = asyncio.create_task(self._poll_sources())
+            pin_task = asyncio.create_task(self._pin_daily_message())
+            timeline_task = asyncio.create_task(self._update_timeline_images())
+            tasks = (poll_task, pin_task, timeline_task)
+            _status("Моніторинг працює")
+
+            while not _stop_event.is_set():
+                done, _ = await asyncio.wait(
+                    tasks,
+                    timeout=1,
+                    return_when=asyncio.FIRST_COMPLETED
+                )
+
+                if not done:
+                    continue
+
+                if _stop_event.is_set():
+                    break
+
+                for task in done:
+                    task.result()
+                    raise RuntimeError(
+                        f"Фонова задача {task.get_name()} "
+                        f"завершилася несподівано"
+                    )
+
+        finally:
+            if _stop_event is not None:
+                _stop_event.set()
+
+            tasks = [
+                task for task in (poll_task, pin_task, timeline_task)
+                if task is not None
+            ]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+            try:
+                await self.user.disconnect()
+            except Exception:
+                pass
+            try:
+                await self.bot.disconnect()
+            except Exception:
+                pass
+
             _active_loop = None
             _active_monitor = None
             _stop_event = None
@@ -1073,11 +1286,10 @@ def telethon_version():
 
 
 def stop_monitor():
-    """Request shutdown safely from the Android service thread.
+    """Request shutdown through the monitor's event loop.
 
-    Do not disconnect both clients from a second coroutine: the monitor's
-    run() finally block owns cleanup and disconnects each client exactly once.
-    Disconnecting the user client is enough to release run_until_disconnected.
+    The stop event ends the main loop. The run() finally block then
+    disconnects both Telegram clients.
     """
     global _active_loop, _active_monitor, _stop_event
     loop = _active_loop
@@ -1089,7 +1301,6 @@ def stop_monitor():
     def request():
         if event is not None:
             event.set()
-        asyncio.create_task(monitor.user.disconnect())
 
     try:
         loop.call_soon_threadsafe(request)

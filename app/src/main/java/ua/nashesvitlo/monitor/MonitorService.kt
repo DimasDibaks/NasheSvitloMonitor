@@ -126,7 +126,6 @@ class MonitorService : Service() {
                 Python.getInstance().getModule("telegram_engine").callAttr("stop_monitor")
             }
         } catch (_: Exception) { }
-        monitorThread?.interrupt()
         stopSelf()
     }
 
@@ -144,11 +143,16 @@ class MonitorService : Service() {
     private fun updateNotification(message: String) {
         val value = message.lowercase()
         when {
-            value.contains("моніторинг працює") ||
-                value.contains("з'єднання з telegram відновлено") -> {
+            value.contains("з'єднання з telegram відновлено") ||
+                value.contains("моніторинг працює") -> {
                 notificationState = "Моніторинг працює"
             }
-            value.contains("connectionerror") ||
+            value.contains("інтернет або з'єднання з telegram відсутнє") ||
+                value.contains("з'єднання telegram-бота відсутнє") ||
+                value.contains("не вдалося підключитися до telegram") ||
+                value.contains("помилка початкової підготовки") ||
+                value.contains("недоступне") ||
+                value.contains("connectionerror") ||
                 value.contains("disconnected") ||
                 value.contains("cannot send requests") ||
                 value.contains("network") ||
