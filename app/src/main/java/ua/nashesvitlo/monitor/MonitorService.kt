@@ -1,6 +1,8 @@
 package ua.nashesvitlo.monitor
 
 import android.app.*
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -55,7 +57,7 @@ class MonitorService : Service() {
                 value.contains("connection refused")
 
             if (connectionLost) {
-                internetLost = true
+                internetLost = !(instance?.hasValidatedInternet() ?: false)
             } else if (value.contains("зупинено")) {
                 internetLost = false
             } else if (
@@ -65,7 +67,11 @@ class MonitorService : Service() {
                 internetLost = false
             }
 
-            val displayMessage = if (internetLost) "Інету ліхтар!" else message
+            val displayMessage = when {
+                internetLost -> "Інету ліхтар!"
+                connectionLost -> "Проблема з'єднання з Telegram"
+                else -> message
+            }
             lastStatus = displayMessage
 
             val timestamp = java.text.SimpleDateFormat(
@@ -81,6 +87,14 @@ class MonitorService : Service() {
                 MainActivity.updateMonitorStatus(displayMessage)
             }
         }
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     private val running = AtomicBoolean(false)

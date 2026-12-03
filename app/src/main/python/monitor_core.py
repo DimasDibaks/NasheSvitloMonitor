@@ -10,7 +10,7 @@ import json
 import os
 import re
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from telethon import TelegramClient, events
@@ -42,6 +42,7 @@ FILES = {
     "emergency_pin": DATA_DIR / "last_emergency_pinned_message.json",
     "timelines": DATA_DIR / "timeline_messages.json",
     "emergency": DATA_DIR / "emergency_state.json",
+    "cleanup": DATA_DIR / "cleanup_state.json",
 }
 
 _stop_event = None
@@ -356,6 +357,7 @@ class Monitor:
         self.last_pinned = _load(FILES["last_pinned"], {"id": 0}).get("id", 0)
         self.last_schedule_pin = _load(FILES["schedule_pin"], {"id": 0}).get("id", 0)
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
+        self.cleanup_state = _load(FILES["cleanup"], {})
         self._locks = {}
         self._process_locks = {}
         self._timeline_refresh_lock = asyncio.Lock()
@@ -932,6 +934,115 @@ class Monitor:
             f"знайдено розкладів {len(records)}"
         )
 
+
+    async def _cleanup_old_target_messages(self):
+        """Delete all target-channel messages that are at least 48 hours old."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+        batch = []
+        deleted = 0
+
+        async for message in self.bot.iter_messages(self.bot_target_entity):
+            message_date = message.date
+            if message_date.tzinfo is None:
+                message_date = message_date.replace(tzinfo=timezone.utc)
+
+            if message_date >= cutoff:
+                break
+
+            batch.append(int(message.id))
+            if len(batch) >= 100:
+                await self.bot.delete_messages(
+                    self.bot_target_entity, batch
+                )
+                deleted += len(batch)
+                batch.clear()
+
+        if batch:
+            await self.bot.delete_messages(
+                self.bot_target_entity, batch
+            )
+            deleted += len(batch)
+
+        return deleted
+
+    async def _cleanup_target_scheduler(self):
+        """Run cleanup at local midnight and retry pending work."""
+        today = datetime.now().astimezone().date().isoformat()
+
+        if not self.cleanup_state.get("last_completed_date"):
+            self.cleanup_state = {
+                "last_completed_date": today,
+                "pending": False,
+            }
+            _save(FILES["cleanup"], self.cleanup_state)
+            _status(
+                f"Очищення каналу заплановано на наступну північ: {today}"
+            )
+
+        waiting_reported = False
+
+        while not _stop_event.is_set():
+            now = datetime.now().astimezone()
+            today = now.date().isoformat()
+            last_completed = str(
+                self.cleanup_state.get("last_completed_date", "")
+            )
+
+            if today > last_completed and not self.cleanup_state.get("pending"):
+                self.cleanup_state["pending"] = True
+                self.cleanup_state["pending_date"] = today
+                _save(FILES["cleanup"], self.cleanup_state)
+
+            if self.cleanup_state.get("pending"):
+                if self.bot.is_connected() and self.bot_target_entity is not None:
+                    try:
+                        _status(
+                            "Очищення цільового каналу: видаляю повідомлення "
+                            "віком від 48 годин"
+                        )
+                        deleted = await self._cleanup_old_target_messages()
+                    except Exception as exc:
+                        _status(
+                            "Очищення каналу не виконано: "
+                            f"{type(exc).__name__}: {exc}. "
+                            "Повторю після відновлення доступу."
+                        )
+                    else:
+                        completed_date = self.cleanup_state.get(
+                            "pending_date", today
+                        )
+                        self.cleanup_state = {
+                            "last_completed_date": completed_date,
+                            "pending": False,
+                        }
+                        _save(FILES["cleanup"], self.cleanup_state)
+                        _status(
+                            f"Очищення каналу завершено · видалено "
+                            f"повідомлень: {deleted}"
+                        )
+                    waiting_reported = False
+                elif not waiting_reported:
+                    _status(
+                        "Очищення очікує підключення Telegram-бота"
+                    )
+                    waiting_reported = True
+
+                timeout = 30
+            else:
+                next_midnight = (now + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                timeout = max(
+                    1, (next_midnight - now).total_seconds()
+                )
+
+            try:
+                await asyncio.wait_for(
+                    _stop_event.wait(), timeout=timeout
+                )
+            except asyncio.TimeoutError:
+                pass
+
     async def _update_timeline_images(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
 
@@ -1147,41 +1258,11 @@ class Monitor:
         await self._refresh_entities_and_handlers()
         _status('Діагностика: цільовий канал і джерела знайдено')
 
-        _status('Діагностика: перевіряю збережені фото шкал')
-        for record in list(self.timeline_messages)[-30:]:
-            try:
-                text_id = int(record.get("text_id", record.get("id", 0)))
-                photo_id = int(record.get("photo_id", 0))
-                text_msg = await self.bot.get_messages(
-                    self.bot_target_entity, ids=text_id
-                ) if text_id else None
-                photo_msg = await self.bot.get_messages(
-                    self.bot_target_entity, ids=photo_id
-                ) if photo_id else None
-                text_ok = bool(text_msg and text_msg.message)
-                photo_ok = bool(photo_msg and getattr(photo_msg, "photo", None))
-                sender = getattr(photo_msg, "sender_id", None) if photo_msg else None
-                _status(
-                    f"Перевірка шкали: текст {text_id} "
-                    f"{'OK' if text_ok else 'НЕ ЗНАЙДЕНО'}; "
-                    f"фото {photo_id} "
-                    f"{'OK' if photo_ok else 'НЕ ЗНАЙДЕНО'}; автор={sender}"
-                )
-            except Exception as exc:
-                _status(
-                    f"Перевірка шкали {record.get('id')}: "
-                    f"{type(exc).__name__}: {exc}"
-                )
-
-        _status('Діагностика: перевірку фото завершено')
         await self._restore_emergency_state()
         if self.emergency_active and self.emergency_pin:
             await self._pin_message(self.emergency_pin)
 
-        _status("Синхронізацію всієї історії пропущено")
-        _status("Синхронізація: оновлюю фотографії збережених шкал")
-        await self._refresh_timeline_images()
-        _status("Синхронізація: перевірку збережених шкал завершено")
+        _status("Синхронізацію старих фотографій під час запуску пропущено")
 
         for entity in self.source_entities:
             chat_id = str(entity.id)
@@ -1202,6 +1283,7 @@ class Monitor:
         poll_task = None
         pin_task = None
         timeline_task = None
+        cleanup_task = None
 
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
@@ -1249,7 +1331,8 @@ class Monitor:
             poll_task = asyncio.create_task(self._poll_sources())
             pin_task = asyncio.create_task(self._pin_daily_message())
             timeline_task = asyncio.create_task(self._update_timeline_images())
-            tasks = (poll_task, pin_task, timeline_task)
+            cleanup_task = asyncio.create_task(self._cleanup_target_scheduler())
+            tasks = (poll_task, pin_task, timeline_task, cleanup_task)
             _status("Моніторинг працює")
 
             while not _stop_event.is_set():
@@ -1277,7 +1360,7 @@ class Monitor:
                 _stop_event.set()
 
             tasks = [
-                task for task in (poll_task, pin_task, timeline_task)
+                task for task in (poll_task, pin_task, timeline_task, cleanup_task)
                 if task is not None
             ]
             for task in tasks:
