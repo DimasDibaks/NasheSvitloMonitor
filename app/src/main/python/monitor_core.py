@@ -813,6 +813,13 @@ class Monitor:
                     str(record["date"]), record["schedule"],
                     image_path, self.emergency_active
                 )
+                image_data = image_path.read_bytes()
+                image_hash = hashlib.sha256(image_data).hexdigest()[:16]
+                _status(
+                    f"Діагностика фото {photo_id}: дата={record['date']}, "
+                    f"час={datetime.now().strftime('%H:%M:%S')}, "
+                    f"PNG={len(image_data)} байт, SHA256={image_hash}"
+                )
 
                 for attempt in range(3):
                     try:
