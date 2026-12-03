@@ -211,10 +211,21 @@ class MonitorService : Service() {
     private fun notification(message: String, ongoing: Boolean = true): Notification {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
             else Notification.Builder(this)
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openAppPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
         return builder.setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Nashe Svitlo Monitor")
             .setContentText(message)
             .setOngoing(ongoing)
+            .setContentIntent(openAppPendingIntent)
             .build()
     }
 

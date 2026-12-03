@@ -941,7 +941,7 @@ class Monitor:
         batch = []
         deleted = 0
 
-        async for message in self.bot.iter_messages(self.bot_target_entity):
+        async for message in self.user.iter_messages(self.target_entity):
             message_date = message.date
             if message_date.tzinfo is None:
                 message_date = message_date.replace(tzinfo=timezone.utc)
@@ -964,6 +964,35 @@ class Monitor:
             deleted += len(batch)
 
         return deleted
+
+    async def _cleanup_local_files(self):
+        """Remove only old generated PNG caches and stale temporary files."""
+        cutoff = datetime.now().timestamp() - 2 * 24 * 60 * 60
+        removed = 0
+        freed = 0
+
+        async with self._timeline_refresh_lock:
+            candidates = list(DATA_DIR.glob("timeline_*.png"))
+            candidates.extend(DATA_DIR.glob("*.tmp"))
+
+            for path in candidates:
+                try:
+                    stat = path.stat()
+                    if stat.st_mtime >= cutoff:
+                        continue
+                    size = stat.st_size
+                    path.unlink()
+                    removed += 1
+                    freed += size
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    _status(
+                        f"Не вдалося очистити локальний файл "
+                        f"{path.name}: {exc}"
+                    )
+
+        return removed, freed
 
     async def _cleanup_target_scheduler(self):
         """Run cleanup at local midnight and retry pending work."""
@@ -1001,6 +1030,11 @@ class Monitor:
                             "віком від 48 годин"
                         )
                         deleted = await self._cleanup_old_target_messages()
+                        local_removed, local_freed = await self._cleanup_local_files()
+                        _status(
+                            f"Локальне очищення: файлів {local_removed}, "
+                            f"звільнено {local_freed} байт"
+                        )
                     except Exception as exc:
                         _status(
                             "Очищення каналу не виконано: "
@@ -1327,6 +1361,12 @@ class Monitor:
 
             if _stop_event.is_set():
                 return
+
+            local_removed, local_freed = await self._cleanup_local_files()
+            _status(
+                f"Очищення при запуску: файлів {local_removed}, "
+                f"звільнено {local_freed} байт"
+            )
 
             poll_task = asyncio.create_task(self._poll_sources())
             pin_task = asyncio.create_task(self._pin_daily_message())
