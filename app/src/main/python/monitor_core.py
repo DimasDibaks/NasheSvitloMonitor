@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import socket
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -327,17 +326,6 @@ def _schedule_signature(schedule):
     return hashlib.sha256(_norm("|".join(f"{k}:{v}" for k, v in sorted(schedule.items()))).encode("utf-8")).hexdigest()
 
 
-def _has_internet(timeout=2):
-    for address in (("1.1.1.1", 443), ("8.8.8.8", 53)):
-        try:
-            connection = socket.create_connection(address, timeout=timeout)
-            connection.close()
-            return True
-        except OSError:
-            continue
-    return False
-
-
 class Monitor:
     def __init__(self, api_id, api_hash, bot_token, phone, source_chats=None,
                  target=DEFAULT_TARGET, role=0, backup_delay=10, groups=None, status_callback=None):
@@ -371,7 +359,6 @@ class Monitor:
         self._locks = {}
         self._process_locks = {}
         self._timeline_refresh_lock = asyncio.Lock()
-        self._internet_available = None
 
     async def _destination_find(self, text):
         wanted = _norm(text)
@@ -680,21 +667,6 @@ class Monitor:
         _status(
             f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
         )
-
-    async def _watch_internet(self):
-        loop = asyncio.get_running_loop()
-        while not _stop_event.is_set():
-            available = await loop.run_in_executor(None, _has_internet)
-            previous = self._internet_available
-            self._internet_available = available
-
-            if not available and previous is not False:
-                _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
-
-            try:
-                await asyncio.wait_for(_stop_event.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                pass
 
     async def _poll_sources(self):
         retry_delays = [5, 10, 15, 30]
@@ -1227,13 +1199,11 @@ class Monitor:
         poll_task = None
         pin_task = None
         timeline_task = None
-        internet_task = None
 
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
 
         try:
-            internet_task = asyncio.create_task(self._watch_internet())
             while not _stop_event.is_set():
                 try:
                     await self._initialize_monitor()
@@ -1304,7 +1274,7 @@ class Monitor:
                 _stop_event.set()
 
             tasks = [
-                task for task in (poll_task, pin_task, timeline_task, internet_task)
+                task for task in (poll_task, pin_task, timeline_task)
                 if task is not None
             ]
             for task in tasks:
