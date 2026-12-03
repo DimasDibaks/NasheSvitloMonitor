@@ -496,20 +496,24 @@ class Monitor:
             date_value = _date_from_text(text)
             if not date_value:
                 _status("Пропуск: у повідомленні не знайдено дату")
-                return
+                return True
             schedule = _extract_group_schedule(text, self.groups)
             if not schedule:
                 _status(f"Пропуск: не знайдено розклад груп: {', '.join(self.groups)}")
-                return
+                return True
             if not any(_parse_intervals(value) for value in schedule.values()):
                 _status("Пропуск: не знайдено часові інтервали")
-                return
+                return True
 
             signature = _schedule_signature(schedule)
             # Suppress only an immediately repeated identical schedule.
-            if self.last_schedule.get("signature") == signature:
-                _status(f"Пропуск: розклад груп {', '.join(self.groups)} повторює попередній")
-                return
+            day_key = date_value.strftime("%d.%m.%Y")
+            if (
+                self.last_schedule.get("signature") == signature
+                and self.last_schedule.get("date") == day_key
+            ):
+                _status(f"Пропуск: розклад груп {', '.join(self.groups)} на {day_key} уже надсилався")
+                return True
 
             weekday = WEEKDAYS_UA[date_value.weekday()]
             short_lines = [
@@ -532,6 +536,8 @@ class Monitor:
                 message.chat_id, message.id, caption, schedule, date_value
             )
             message_id = text_message_id
+            if message_id is None:
+                return None
 
             if message_id is not None:
                 self.last_schedule_pin = int(message_id)
@@ -562,6 +568,7 @@ class Monitor:
 
         self.last_source[str(message.chat_id)] = text
         _save(FILES["last_source"], self.last_source)
+        return int(message_id) if message_id is not None else None
 
     async def process_message(self, message, chat_name):
         text = message.message or ""
@@ -573,7 +580,9 @@ class Monitor:
             if self.processed.get(key):
                 return
             if _is_emergency_cancel(text):
-                await self._send_source_post(message, chat_name, text, emergency=True)
+                sent_id = await self._send_source_post(message, chat_name, text, emergency=True)
+                if sent_id is None:
+                    return
                 self.emergency_active = False
                 _save(FILES["emergency"], self.emergency_active)
                 schedule_id = self._latest_schedule_message_id()
@@ -586,6 +595,8 @@ class Monitor:
                 emergency_id = await self._send_source_post(
                     message, chat_name, text, emergency=True
                 )
+                if emergency_id is None:
+                    return
                 self.emergency_active = True
                 _save(FILES["emergency"], self.emergency_active)
                 if emergency_id:
@@ -603,7 +614,9 @@ class Monitor:
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     return
-                await self._send_source_post(message, chat_name, text, emergency=False)
+                sent_id = await self._send_source_post(message, chat_name, text, emergency=False)
+                if sent_id is None:
+                    return
             # Mark only after successful processing. Failed sends remain retryable.
             self.processed[key] = True
             _save(FILES["processed"], self.processed)

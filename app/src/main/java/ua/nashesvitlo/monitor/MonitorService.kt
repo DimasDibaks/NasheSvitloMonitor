@@ -21,6 +21,7 @@ class MonitorService : Service() {
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
         @Volatile private var lastStatus = "Моніторинг не запущено"
+        @Volatile private var internetLost = false
         private val diagnosticEntries = java.util.ArrayDeque<String>()
         @Volatile private var instance: MonitorService? = null
 
@@ -37,7 +38,33 @@ class MonitorService : Service() {
 
         @JvmStatic
         fun updateStatus(message: String) {
-            lastStatus = message
+            val value = message.lowercase()
+            val connectionLost =
+                value.contains("інтернет або з'єднання з telegram відсутнє") ||
+                value.contains("з'єднання telegram-бота відсутнє") ||
+                value.contains("не вдалося підключитися до telegram") ||
+                value.contains("недоступне") ||
+                value.contains("connectionerror") ||
+                value.contains("disconnected") ||
+                value.contains("cannot send requests") ||
+                value.contains("network") ||
+                value.contains("socket") ||
+                value.contains("timeout") ||
+                value.contains("connection reset") ||
+                value.contains("connection refused")
+
+            if (connectionLost) {
+                internetLost = true
+            } else if (
+                value.contains("з'єднання з telegram відновлено") ||
+                value.contains("моніторинг працює")
+            ) {
+                internetLost = false
+            }
+
+            val displayMessage = if (internetLost) "Інету ліхтар!" else message
+            lastStatus = displayMessage
+
             val timestamp = java.text.SimpleDateFormat(
                 "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
             ).format(java.util.Date())
@@ -47,8 +74,8 @@ class MonitorService : Service() {
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
-                instance?.updateNotification(message)
-                MainActivity.updateMonitorStatus(message)
+                instance?.updateNotification(displayMessage)
+                MainActivity.updateMonitorStatus(displayMessage)
             }
         }
     }
@@ -73,6 +100,10 @@ class MonitorService : Service() {
             stopMonitorAndSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_START) {
+            internetLost = false
+            lastStatus = "Моніторинг запускається"
+        }
         val config = SettingsStore.load(this)
         val role = intent?.getIntExtra(EXTRA_ROLE, config.role) ?: config.role
         val delay = intent?.getLongExtra(EXTRA_DELAY, config.backupDelaySeconds) ?: config.backupDelaySeconds
@@ -92,10 +123,7 @@ class MonitorService : Service() {
                 ?: throw IllegalStateException("Спочатку збережи Telegram-дані в розділі авторизації.")
             val apiId = credentials.apiId.toLongOrNull()
                 ?: throw IllegalStateException("API ID має бути числом.")
-            Log.i(TAG, "Дані облікового запису прочитані; перевіряю авторизацію")
-            val authorized = TelegramRuntime.isUserAuthorized(apiId, credentials.apiHash)
-            Log.i(TAG, "Результат авторизації: $authorized")
-            if (!authorized) throw IllegalStateException("Telegram-акаунт не авторизований. Отримай код і заверши вхід.")
+            Log.i(TAG, "Дані облікового запису прочитані; авторизацію перевірить Python після підключення")
 
             val settings = SettingsStore.load(this)
             val sources = settings.sourceChannels.split(Regex("[\\r\\n,;]+" )).map { it.trim() }.filter { it.isNotEmpty() }
@@ -141,28 +169,7 @@ class MonitorService : Service() {
     }
 
     private fun updateNotification(message: String) {
-        val value = message.lowercase()
-        when {
-            value.contains("з'єднання з telegram відновлено") ||
-                value.contains("моніторинг працює") -> {
-                notificationState = "Моніторинг працює"
-            }
-            value.contains("інтернет або з'єднання з telegram відсутнє") ||
-                value.contains("з'єднання telegram-бота відсутнє") ||
-                value.contains("не вдалося підключитися до telegram") ||
-                value.contains("помилка початкової підготовки") ||
-                value.contains("недоступне") ||
-                value.contains("connectionerror") ||
-                value.contains("disconnected") ||
-                value.contains("cannot send requests") ||
-                value.contains("network") ||
-                value.contains("socket") ||
-                value.contains("timeout") ||
-                value.contains("connection reset") ||
-                value.contains("connection refused") -> {
-                notificationState = "Інтернет відсутній — моніторинг не працює"
-            }
-        }
+        notificationState = message
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, notification(notificationState))
     }

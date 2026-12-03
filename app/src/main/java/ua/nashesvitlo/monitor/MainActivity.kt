@@ -106,6 +106,7 @@ class MainActivity : Activity() {
                 }
             }
             page.addView(card(heading))
+            (panel.parent as? ViewGroup)?.removeView(panel)
             val scroll = ScrollView(this).apply {
                 isFillViewport = true
                 addView(panel)
