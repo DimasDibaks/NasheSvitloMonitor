@@ -27,6 +27,51 @@ def monitor_error_log():
         return f"Не вдалося прочитати monitor_error.log: {exc}"
 
 
+def monitor_storage_diagnostics():
+    """Return private storage paths and timeline image metadata."""
+    import json
+
+    data_dir = HOME / "monitor_data"
+    lines = [
+        f"HOME: {HOME}",
+        f"HOME існує: {HOME.exists()}",
+        f"DATA_DIR: {data_dir}",
+        f"DATA_DIR існує: {data_dir.exists()}",
+    ]
+
+    images = sorted(
+        data_dir.glob("timeline_*.png"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True
+    ) if data_dir.exists() else []
+
+    lines.append(f"PNG-файлів: {len(images)}")
+    for path in images[:30]:
+        stat = path.stat()
+        modified = __import__("datetime").datetime.fromtimestamp(
+            stat.st_mtime
+        ).astimezone().isoformat(timespec="seconds")
+        lines.append(
+            f"PNG: {path.name} | {stat.st_size} байт | {modified}"
+        )
+
+    timeline_file = data_dir / "timeline_messages.json"
+    try:
+        records = json.loads(timeline_file.read_text(encoding="utf-8"))
+        lines.append(f"Записів шкал: {len(records)}")
+        for record in records[-15:]:
+            lines.append(
+                f"Шкала: дата={record.get('date')} | "
+                f"text_id={record.get('text_id', record.get('id'))} | "
+                f"photo_id={record.get('photo_id')} | "
+                f"розклад={record.get('schedule')}"
+            )
+    except Exception as exc:
+        lines.append(f"Помилка читання timeline_messages.json: {exc}")
+
+    return "\n".join(lines)
+
+
 _login_hash = None
 LOGIN_HASH_FILE = SESSION_DIR / "login_code_hash.json"
 

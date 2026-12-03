@@ -288,7 +288,18 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     "Не вдалося отримати monitor_error.log: ${e.message}"
                 }
+                val storageLog = try {
+                    TelegramRuntime.run {
+                        com.chaquo.python.Python.getInstance()
+                            .getModule("telegram_engine")
+                            .callAttr("monitor_storage_diagnostics")
+                            .toString()
+                    }
+                } catch (e: Exception) {
+                    "Не вдалося отримати діагностику сховища: ${e.message}"
+                }
                 val diagnostic = statusLog +
+                    "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
                     if (errorLog.isNotBlank()) {
                         "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
                     } else {
