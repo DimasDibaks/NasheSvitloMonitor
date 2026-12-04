@@ -981,56 +981,103 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
-        """Delete all target messages older than the supplied 24-hour cutoff."""
+        """Delete every target message older than the fixed 24-hour cutoff."""
         if cutoff is None:
             cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
         batch = []
+        scanned = 0
+        old_found = 0
         deleted = 0
         skipped_forbidden = 0
+        failed_examples = []
+
+        async def safe_call(client, entity, method, message_id):
+            action = getattr(client, method)
+            try:
+                if method == "unpin_message":
+                    await action(entity, message_id)
+                else:
+                    await action(entity, [message_id])
+                return None
+            except Exception as exc:
+                wait = getattr(exc, "seconds", None)
+                if wait is not None:
+                    await asyncio.sleep(float(wait) + 1)
+                    try:
+                        if method == "unpin_message":
+                            await action(entity, message_id)
+                        else:
+                            await action(entity, [message_id])
+                        return None
+                    except Exception as retry_exc:
+                        return retry_exc
+                return exc
 
         async def delete_batch(messages):
             nonlocal deleted, skipped_forbidden
-            message_ids = [item[0] for item in messages]
+            ids = [item[0] for item in messages]
+
             try:
-                await self.bot.delete_messages(
-                    self.bot_target_entity, message_ids
+                await self.bot.delete_messages(self.bot_target_entity, ids)
+                deleted += len(ids)
+                return
+            except Exception as batch_exc:
+                _status(
+                    f"Пакетне видалення не вдалося "
+                    f"({type(batch_exc).__name__}); перевіряю повідомлення окремо"
                 )
-                deleted += len(message_ids)
-            except Exception as exc:
-                if type(exc).__name__ != "MessageDeleteForbiddenError":
-                    raise
 
-                for message_id, pinned in messages:
-                    if pinned:
-                        try:
-                            await self.bot.unpin_message(
-                                self.bot_target_entity, message_id
-                            )
-                        except Exception:
-                            pass
+            for message_id, pinned in messages:
+                if pinned:
+                    await safe_call(
+                        self.bot, self.bot_target_entity,
+                        "unpin_message", message_id
+                    )
+                    await safe_call(
+                        self.user, self.target_entity,
+                        "unpin_message", message_id
+                    )
 
-                    try:
-                        await self.bot.delete_messages(
-                            self.bot_target_entity, [message_id]
-                        )
-                        deleted += 1
-                    except Exception as item_exc:
-                        if type(item_exc).__name__ != "MessageDeleteForbiddenError":
-                            raise
-                        skipped_forbidden += 1
+                result = await safe_call(
+                    self.bot, self.bot_target_entity,
+                    "delete_messages", message_id
+                )
+                if result is None:
+                    deleted += 1
+                    continue
 
-        async for message in self.user.iter_messages(self.target_entity):
+                result = await safe_call(
+                    self.user, self.target_entity,
+                    "delete_messages", message_id
+                )
+                if result is None:
+                    deleted += 1
+                    continue
+
+                skipped_forbidden += 1
+                if len(failed_examples) < 10:
+                    failed_examples.append(
+                        f"{message_id}: {type(result).__name__}: {result}"
+                    )
+
+        async for message in self.user.iter_messages(
+            self.target_entity, reverse=True
+        ):
+            scanned += 1
             message_date = message.date
             if message_date is None:
                 continue
             if message_date.tzinfo is None:
                 message_date = message_date.replace(tzinfo=timezone.utc)
-
             if message_date >= cutoff:
                 continue
 
-            batch.append((int(message.id), bool(getattr(message, "pinned", False))))
+            old_found += 1
+            batch.append((
+                int(message.id),
+                bool(getattr(message, "pinned", False))
+            ))
             if len(batch) >= 100:
                 await delete_batch(batch)
                 batch.clear()
@@ -1039,8 +1086,11 @@ class Monitor:
             await delete_batch(batch)
 
         return {
+            "scanned": scanned,
+            "old_found": old_found,
             "deleted": deleted,
             "skipped_forbidden": skipped_forbidden,
+            "failed_examples": failed_examples,
         }
 
     async def _cleanup_local_files(self):
@@ -1129,11 +1179,15 @@ class Monitor:
                         daily_pending = False
                         _health_error("cleanup", False)
                         _status(
-                            f"Очищення завершено · видалено: {deleted}; "
-                            f"недоступних для видалення: {cleanup_result['skipped_forbidden']}; "
+                            f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
+                            f"старих знайдено: {cleanup_result['old_found']}; "
+                            f"видалено: {deleted}; "
+                            f"невдалих: {cleanup_result['skipped_forbidden']}; "
                             f"локальних файлів: {local_removed}; "
                             f"звільнено: {local_freed} байт"
                         )
+                        for error in cleanup_result["failed_examples"]:
+                            _status(f"Не видалено повідомлення: {error}")
                     except Exception as exc:
                         _health_error("cleanup", True)
                         _status(

@@ -303,12 +303,13 @@ class MonitorService : Service() {
     @Suppress("DEPRECATION")
     private fun notification(
         message: String,
-        ongoing: Boolean = true,
-        channelId: String = CHANNEL_ID,
-        alert: Boolean = false
+        ongoing: Boolean = true
     ): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channelId)
-            else Notification.Builder(this)
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -322,21 +323,18 @@ class MonitorService : Service() {
         return builder.setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Nashe Svitlo Monitor")
             .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
+            .setOnlyAlertOnce(true)
             .setOngoing(ongoing)
-            .setAutoCancel(alert)
-            .setPriority(
-                if (alert) Notification.PRIORITY_HIGH
-                else Notification.PRIORITY_LOW
-            )
-            .setDefaults(if (alert) Notification.DEFAULT_ALL else 0)
+            .setAutoCancel(false)
+            .setPriority(Notification.PRIORITY_LOW)
             .setContentIntent(openAppPendingIntent)
             .build()
     }
 
     private fun updateNotification(message: String, ongoing: Boolean = true) {
         notificationState = message
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification(notificationState, ongoing))
+        startForeground(NOTIFICATION_ID, notification(notificationState, ongoing))
     }
 
     override fun onDestroy() {
