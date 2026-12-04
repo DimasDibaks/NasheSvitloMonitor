@@ -200,6 +200,7 @@ class MainActivity : Activity() {
                 setBackgroundColor(bg)
             }
             val heading = section("▼  $title").apply {
+                setTextColor(0xFF8674D8.toInt())
                 textSize = 15f
                 setPadding(dp(12), dp(14), dp(12), dp(14))
                 setBackgroundColor(panelColor())
@@ -293,7 +294,7 @@ class MainActivity : Activity() {
         ).apply { setPadding(dp(2), dp(4), dp(2), dp(12)) })
 
         val channelsToggle = section("▶  КАНАЛИ І ГРУПИ").apply {
-            setTextColor(0xFF2196F3.toInt())
+            setTextColor(0xFF8674D8.toInt())
             textSize = 15f
             setPadding(dp(12), dp(14), dp(12), dp(14))
             setBackgroundColor(panel)
@@ -367,7 +368,7 @@ class MainActivity : Activity() {
         ))
 
         val authToggle = section("▶  АВТОРИЗАЦІЯ ТГ").apply {
-            setTextColor(0xFF2196F3.toInt())
+            setTextColor(0xFF8674D8.toInt())
             textSize = 15f
             setPadding(dp(12), dp(14), dp(12), dp(14))
             setBackgroundColor(panel)
@@ -566,7 +567,7 @@ class MainActivity : Activity() {
 
     private fun edit(value: String, hintText: String, type: Int) = EditText(this).apply {
         setText(value); hint = hintText; setTextColor(0xFFFFFFFF.toInt()); textSize = 15f
-        setHintTextColor(muted); inputType = type
+        setHintTextColor(disabledText); inputType = type
     }
     private fun section(value: String) = text(value, 11, 0xFFBA55D3.toInt(), true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
     private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {

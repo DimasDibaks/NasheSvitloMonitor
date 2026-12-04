@@ -96,7 +96,7 @@ class MonitorService : Service() {
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
-                instance?.updateNotification(displayMessage, !value.contains("зупинено"))
+                instance?.updateNotification(if (value.contains("зупинено")) "Моніторинг не працює" else "Моніторинг працює", !value.contains("зупинено"))
                 MainActivity.updateMonitorStatus(displayMessage)
             }
         }
@@ -126,7 +126,9 @@ class MonitorService : Service() {
         ) {
             val manager = getSystemService(ConnectivityManager::class.java)
             if (network == manager?.activeNetwork) {
-                refreshInternetStatus()
+                val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                refreshInternetStatus(validated)
             }
         }
     }
@@ -163,8 +165,8 @@ class MonitorService : Service() {
     }
 
     @Synchronized
-    private fun refreshInternetStatus() {
-        val lost = !hasValidatedInternet()
+    private fun refreshInternetStatus(validatedInternet: Boolean? = null) {
+        val lost = !(validatedInternet ?: hasValidatedInternet())
         if (internetLost == lost) return
 
         internetLost = lost
@@ -172,7 +174,7 @@ class MonitorService : Service() {
         lastStatus = status
         Log.i(TAG, "Стан інтернету змінився: $status")
         Handler(Looper.getMainLooper()).post {
-            updateNotification(status)
+            updateNotification("Моніторинг працює")
             val manager = getSystemService(NotificationManager::class.java)
             if (lost) {
                 manager.notify(

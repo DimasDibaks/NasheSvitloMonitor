@@ -981,13 +981,44 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self):
-        """Delete all target-channel messages older than 24 hours."""
+        """Delete deletable target-channel messages older than 24 hours."""
         cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
         batch = []
         deleted = 0
+        skipped_service = 0
+        skipped_forbidden = 0
+
+        async def delete_batch(message_ids):
+            nonlocal deleted, skipped_forbidden
+            try:
+                await self.bot.delete_messages(
+                    self.bot_target_entity, message_ids
+                )
+                deleted += len(message_ids)
+            except Exception as exc:
+                if type(exc).__name__ != "MessageDeleteForbiddenError":
+                    raise
+
+                for message_id in message_ids:
+                    try:
+                        await self.bot.delete_messages(
+                            self.bot_target_entity, [message_id]
+                        )
+                        deleted += 1
+                    except Exception as item_exc:
+                        if type(item_exc).__name__ != "MessageDeleteForbiddenError":
+                            raise
+                        skipped_forbidden += 1
 
         async for message in self.user.iter_messages(self.target_entity):
+            if getattr(message, "action", None) is not None:
+                if message.date and message.date < cutoff:
+                    skipped_service += 1
+                continue
+
             message_date = message.date
+            if message_date is None:
+                continue
             if message_date.tzinfo is None:
                 message_date = message_date.replace(tzinfo=timezone.utc)
 
@@ -996,19 +1027,17 @@ class Monitor:
 
             batch.append(int(message.id))
             if len(batch) >= 100:
-                await self.bot.delete_messages(
-                    self.bot_target_entity, batch
-                )
-                deleted += len(batch)
+                await delete_batch(batch)
                 batch.clear()
 
         if batch:
-            await self.bot.delete_messages(
-                self.bot_target_entity, batch
-            )
-            deleted += len(batch)
+            await delete_batch(batch)
 
-        return deleted
+        return {
+            "deleted": deleted,
+            "skipped_service": skipped_service,
+            "skipped_forbidden": skipped_forbidden,
+        }
 
     async def _cleanup_local_files(self):
         """Remove only old generated PNG caches and stale temporary files."""
@@ -1073,7 +1102,8 @@ class Monitor:
                             f"Очищення каналу {reason}: "
                             "видаляю повідомлення та фото старші за 24 години"
                         )
-                        deleted = await self._cleanup_old_target_messages()
+                        cleanup_result = await self._cleanup_old_target_messages()
+                        deleted = cleanup_result["deleted"]
                         local_removed, local_freed = (
                             await self._cleanup_local_files()
                         )
@@ -1088,7 +1118,9 @@ class Monitor:
                         daily_pending = False
                         _health_error("cleanup", False)
                         _status(
-                            f"Очищення завершено · повідомлень видалено: {deleted}; "
+                            f"Очищення завершено · видалено: {deleted}; "
+                            f"службових пропущено: {cleanup_result['skipped_service']}; "
+                            f"недоступних пропущено: {cleanup_result['skipped_forbidden']}; "
                             f"локальних файлів: {local_removed}; "
                             f"звільнено: {local_freed} байт"
                         )
@@ -1185,19 +1217,9 @@ class Monitor:
         return max(records) if records else None
 
     async def _pin_message(self, message_id):
-        from telethon.tl.types import InputMessagesFilterPinned
-
         message_id = int(message_id)
         async with self._pin_lock:
-            async for pinned in self.bot.iter_messages(
-                self.bot_target_entity,
-                filter=InputMessagesFilterPinned
-            ):
-                if int(pinned.id) != message_id:
-                    await self.bot.unpin_message(
-                        self.bot_target_entity, int(pinned.id)
-                    )
-
+            await self.bot.unpin_message(self.bot_target_entity)
             await self.bot.pin_message(
                 self.bot_target_entity, message_id, notify=False
             )
