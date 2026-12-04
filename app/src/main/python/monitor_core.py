@@ -997,15 +997,12 @@ class Monitor:
         """Run cleanup at local midnight and retry pending work."""
         today = datetime.now().astimezone().date().isoformat()
 
-        if not self.cleanup_state.get("last_completed_date"):
-            self.cleanup_state = {
-                "last_completed_date": today,
-                "pending": False,
-            }
-            _save(FILES["cleanup"], self.cleanup_state)
-            _status(
-                f"Очищення каналу заплановано на наступну північ: {today}"
-            )
+        self.cleanup_state["pending"] = True
+        self.cleanup_state["pending_date"] = today
+        _save(FILES["cleanup"], self.cleanup_state)
+        _status(
+            f"Перевірка очищення каналу при запуску: {today}"
+        )
 
         waiting_reported = False
 
@@ -1080,17 +1077,6 @@ class Monitor:
         retry_delays = [30, 60, 120, 180, 240, 300]
 
         while not _stop_event.is_set():
-            now = datetime.now().timestamp()
-            delay = (-now) % 1800
-            if delay:
-                try:
-                    await asyncio.wait_for(_stop_event.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
-
-            if _stop_event.is_set():
-                break
-
             retry_index = 0
             while not _stop_event.is_set():
                 try:
@@ -1111,6 +1097,17 @@ class Monitor:
                     try:
                         await asyncio.wait_for(
                             _stop_event.wait(), timeout=retry_delay
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+
+            if not _stop_event.is_set():
+                now = datetime.now().timestamp()
+                delay = (-now) % 1800
+                if delay:
+                    try:
+                        await asyncio.wait_for(
+                            _stop_event.wait(), timeout=delay
                         )
                     except asyncio.TimeoutError:
                         pass
