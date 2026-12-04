@@ -1040,12 +1040,18 @@ class Monitor:
     async def _cleanup_target_scheduler(self):
         """Run cleanup at local midnight and retry pending work."""
         today = datetime.now().astimezone().date().isoformat()
+        last_completed = str(
+            self.cleanup_state.get("last_completed_date", "")
+        )
 
-        self.cleanup_state["pending"] = True
-        self.cleanup_state["pending_date"] = today
-        _save(FILES["cleanup"], self.cleanup_state)
+        if not self.cleanup_state.get("pending") and today > last_completed:
+            self.cleanup_state["pending"] = True
+            self.cleanup_state["pending_date"] = today
+            _save(FILES["cleanup"], self.cleanup_state)
+
+        pending_date = self.cleanup_state.get("pending_date", today)
         _status(
-            f"Перевірка очищення каналу при запуску: {today}"
+            f"Перевірка очищення каналу при запуску: {pending_date}"
         )
 
         waiting_reported = False
@@ -1084,11 +1090,8 @@ class Monitor:
                             "Повторю після відновлення доступу."
                         )
                     else:
-                        completed_date = self.cleanup_state.get(
-                            "pending_date", today
-                        )
                         self.cleanup_state = {
-                            "last_completed_date": completed_date,
+                            "last_completed_date": today,
                             "pending": False,
                         }
                         _save(FILES["cleanup"], self.cleanup_state)
@@ -1182,21 +1185,25 @@ class Monitor:
         return max(records) if records else None
 
     async def _pin_message(self, message_id):
+        from telethon.tl.types import InputMessagesFilterPinned
+
         message_id = int(message_id)
-        if message_id == int(self.last_pinned or 0):
-            return
         await self.bot.pin_message(
             self.bot_target_entity, message_id, notify=False
         )
-        _health_error("pin", False)
-        previous = int(self.last_pinned or 0)
+
+        async for pinned in self.bot.iter_messages(
+            self.bot_target_entity,
+            filter=InputMessagesFilterPinned
+        ):
+            if int(pinned.id) != message_id:
+                await self.bot.unpin_message(
+                    self.bot_target_entity, int(pinned.id)
+                )
+
         self.last_pinned = message_id
         _save(FILES["last_pinned"], {"id": message_id})
-        if previous and previous != message_id:
-            try:
-                await self.bot.unpin_message(self.bot_target_entity, previous)
-            except Exception:
-                pass
+        _health_error("pin", False)
 
     async def _pin_daily_message(self):
         retry_delays = [30, 60, 120, 180, 240, 300]

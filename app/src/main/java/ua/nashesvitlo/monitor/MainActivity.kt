@@ -13,6 +13,9 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 
 class MainActivity : Activity() {
     companion object {
@@ -34,12 +37,49 @@ class MainActivity : Activity() {
     @Volatile private var diagnosticRefreshPending = false
     @Volatile private var latestStatusMessage = "Моніторинг не працює"
 
+    private fun colorizedDiagnostics(value: String): SpannableStringBuilder {
+        val result = SpannableStringBuilder(value)
+        val errorColor = 0xFFD32F2F.toInt()
+        val normalColor = 0xFF2196F3.toInt()
+        val errorTerms = listOf(
+            "помилка", "не вдалося", "не виконано", "помилк",
+            "error", "exception", "failed", "traceback",
+            "connectionerror", "timeout", "socket",
+            "connection refused", "connection reset",
+            "проблема з'єднання", "з'єднання відсутнє"
+        )
+
+        var start = 0
+        while (start < value.length) {
+            val end = value.indexOf('\n', start).let {
+                if (it < 0) value.length else it
+            }
+            val line = value.substring(start, end).lowercase()
+            val color = if (errorTerms.any { term -> line.contains(term) }) {
+                errorColor
+            } else {
+                normalColor
+            }
+            if (end > start) {
+                result.setSpan(
+                    ForegroundColorSpan(color),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            start = end + 1
+        }
+        return result
+    }
+
     private fun showMonitorStatus(message: String) {
         if (!::status.isInitialized) return
         latestStatusMessage = message
         val log = MonitorService.diagnosticLog()
-        status.text = "●  $message" + if (log.isBlank()) "" else "\n\n$log"
-        status.setTextColor(MonitorService.statusColor())
+        status.text = colorizedDiagnostics(
+            "●  $message" + if (log.isBlank()) "" else "\n\n$log"
+        )
         if (::monitorToggle.isInitialized) updateMonitorToggle()
         refreshFullDiagnostics()
     }
@@ -84,8 +124,9 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     if (activeInstance === this@MainActivity && ::status.isInitialized) {
-                        status.text = "●  $message\n\n$statusLog\n\n$pythonDiagnostics"
-                        status.setTextColor(MonitorService.statusColor())
+                        status.text = colorizedDiagnostics(
+                            "●  $message\n\n$statusLog\n\n$pythonDiagnostics"
+                        )
                     }
                 }
                 val repeat = synchronized(this) {
@@ -115,7 +156,7 @@ class MainActivity : Activity() {
     private val bg = 0xFF101512.toInt()
     private val panel = 0xFF1B241E.toInt()
     private val green = 0xFF28C76F.toInt()
-    private val muted = 0xFFFFFFFF.toInt()
+    private val muted = 0xFF66BB6A.toInt()
     private lateinit var role: Spinner
     private lateinit var delay: EditText
     private lateinit var sources: EditText
@@ -183,7 +224,7 @@ class MainActivity : Activity() {
             ))
         }
 
-        mainScreen.addView(text("⚡  Nashe Svitlo Monitor", 25, 0xFF2196F3.toInt(), true))
+        mainScreen.addView(text("⚡  Nashe Svitlo Monitor", 25, 0xFF9C27B0.toInt(), true))
         mainScreen.addView(text("Система резервного моніторингу · версія 1.0.0", 13, muted, false).apply {
             setPadding(0, dp(5), 0, dp(22))
         })
@@ -307,7 +348,7 @@ class MainActivity : Activity() {
         val save = Button(this).apply {
             text = "ЗБЕРЕГТИ НАЛАШТУВАННЯ"
             setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0xFFFFFF00.toInt())
+            setBackgroundColor(0xFF2196F3.toInt())
             setOnClickListener { saveSettings(saved.deviceId) }
         }
         authContent.addView(save, LinearLayout.LayoutParams(
@@ -521,14 +562,14 @@ class MainActivity : Activity() {
         setText(value); hint = hintText; setTextColor(0xFFFFFFFF.toInt()); textSize = 15f
         setHintTextColor(muted); inputType = type
     }
-    private fun section(value: String) = text(value, 11, 0xFF2196F3.toInt(), true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
+    private fun section(value: String) = text(value, 11, 0xFFCE93D8.toInt(), true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
     private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(color)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
     private fun outlineButton(button: Button) {
-        button.setBackgroundColor(0xFFFFFF00.toInt())
-        button.setTextColor(0xFF2196F3.toInt())
+        button.setBackgroundColor(0xFF2196F3.toInt())
+        button.setTextColor(0xFFFFFFFF.toInt())
         button.foreground = android.graphics.drawable.GradientDrawable().apply {
             setColor(android.graphics.Color.TRANSPARENT)
             setStroke(dp(1), android.graphics.Color.BLACK)
