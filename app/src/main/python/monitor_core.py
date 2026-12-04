@@ -567,6 +567,7 @@ class Monitor:
                     "text_id": int(text_message_id),
                     "photo_id": int(photo_message_id),
                     "date": day_key,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
                     "schedule": schedule,
                 }
                 self.timeline_messages = [
@@ -959,14 +960,36 @@ class Monitor:
                 "text_id": text_id,
                 "photo_id": int(photo_id) if photo_id else None,
                 "date": date_value.strftime("%d.%m.%Y"),
+                "created_at": (
+                    message.date.replace(tzinfo=timezone.utc)
+                    if message.date and message.date.tzinfo is None
+                    else message.date
+                ).isoformat() if message.date else None,
                 "schedule": schedule,
             })
 
+        sync_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
         for text_id, saved in saved_records.items():
-            if not any(
+            if any(
                 int(item.get("text_id", item.get("id", 0))) == text_id
                 for item in records
             ):
+                continue
+
+            created_at = saved.get("created_at")
+            if not created_at:
+                continue
+
+            try:
+                created = datetime.fromisoformat(
+                    str(created_at).replace("Z", "+00:00")
+                )
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                continue
+
+            if created >= sync_cutoff:
                 records.append(saved)
 
         records.sort(
@@ -981,16 +1004,13 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
-        """Delete every target message older than the fixed 24-hour cutoff."""
+        """Delete old target messages individually using the 24-hour cutoff."""
         if cutoff is None:
             cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
-        batch = []
-        scanned = 0
-        old_found = 0
-        deleted = 0
-        skipped_forbidden = 0
+        scanned = old_found = deleted = skipped_forbidden = 0
         failed_examples = []
+        deleted_ids = set()
 
         async def safe_call(client, entity, method, message_id):
             action = getattr(client, method)
@@ -1014,53 +1034,6 @@ class Monitor:
                         return retry_exc
                 return exc
 
-        async def delete_batch(messages):
-            nonlocal deleted, skipped_forbidden
-            ids = [item[0] for item in messages]
-
-            try:
-                await self.bot.delete_messages(self.bot_target_entity, ids)
-                deleted += len(ids)
-                return
-            except Exception as batch_exc:
-                _status(
-                    f"Пакетне видалення не вдалося "
-                    f"({type(batch_exc).__name__}); перевіряю повідомлення окремо"
-                )
-
-            for message_id, pinned in messages:
-                if pinned:
-                    await safe_call(
-                        self.bot, self.bot_target_entity,
-                        "unpin_message", message_id
-                    )
-                    await safe_call(
-                        self.user, self.target_entity,
-                        "unpin_message", message_id
-                    )
-
-                result = await safe_call(
-                    self.bot, self.bot_target_entity,
-                    "delete_messages", message_id
-                )
-                if result is None:
-                    deleted += 1
-                    continue
-
-                result = await safe_call(
-                    self.user, self.target_entity,
-                    "delete_messages", message_id
-                )
-                if result is None:
-                    deleted += 1
-                    continue
-
-                skipped_forbidden += 1
-                if len(failed_examples) < 10:
-                    failed_examples.append(
-                        f"{message_id}: {type(result).__name__}: {result}"
-                    )
-
         async for message in self.user.iter_messages(
             self.target_entity, reverse=True
         ):
@@ -1074,16 +1047,70 @@ class Monitor:
                 continue
 
             old_found += 1
-            batch.append((
-                int(message.id),
-                bool(getattr(message, "pinned", False))
-            ))
-            if len(batch) >= 100:
-                await delete_batch(batch)
-                batch.clear()
+            message_id = int(message.id)
 
-        if batch:
-            await delete_batch(batch)
+            if getattr(message, "pinned", False):
+                await safe_call(
+                    self.bot, self.bot_target_entity,
+                    "unpin_message", message_id
+                )
+                await safe_call(
+                    self.user, self.target_entity,
+                    "unpin_message", message_id
+                )
+
+            result = await safe_call(
+                self.bot, self.bot_target_entity,
+                "delete_messages", message_id
+            )
+            if result is None:
+                deleted += 1
+                deleted_ids.add(message_id)
+                continue
+
+            result = await safe_call(
+                self.user, self.target_entity,
+                "delete_messages", message_id
+            )
+            if result is None:
+                deleted += 1
+                deleted_ids.add(message_id)
+                continue
+
+            skipped_forbidden += 1
+            if len(failed_examples) < 10:
+                failed_examples.append(
+                    f"{message_id}: {type(result).__name__}: {result}"
+                )
+
+        if deleted_ids:
+            kept_records = []
+            removed_records = 0
+
+            for item in self.timeline_messages:
+                text_id = item.get("text_id", item.get("id"))
+                photo_id = item.get("photo_id")
+                related_ids = set()
+
+                for value in (text_id, photo_id):
+                    try:
+                        if value is not None:
+                            related_ids.add(int(value))
+                    except (TypeError, ValueError):
+                        pass
+
+                if related_ids.intersection(deleted_ids):
+                    removed_records += 1
+                else:
+                    kept_records.append(item)
+
+            if removed_records:
+                self.timeline_messages = kept_records
+                _save(FILES["timelines"], self.timeline_messages)
+                _status(
+                    f"Старих записів шкал видалено разом із повідомленнями: "
+                    f"{removed_records}"
+                )
 
         return {
             "scanned": scanned,
@@ -1094,8 +1121,9 @@ class Monitor:
         }
 
     async def _cleanup_local_files(self):
-        """Remove only old generated PNG caches and stale temporary files."""
-        cutoff = datetime.now().timestamp() - 2 * 24 * 60 * 60
+        """Remove generated files and timeline records older than 24 hours."""
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff_ts = cutoff_dt.timestamp()
         removed = 0
         freed = 0
 
@@ -1106,7 +1134,7 @@ class Monitor:
             for path in candidates:
                 try:
                     stat = path.stat()
-                    if stat.st_mtime >= cutoff:
+                    if stat.st_mtime >= cutoff_ts:
                         continue
                     size = stat.st_size
                     path.unlink()
@@ -1120,6 +1148,34 @@ class Monitor:
                         f"Не вдалося очистити локальний файл "
                         f"{path.name}: {exc}"
                     )
+
+            kept_records = []
+            records_removed = 0
+            for item in self.timeline_messages:
+                created_at = item.get("created_at")
+                if not created_at:
+                    kept_records.append(item)
+                    continue
+                try:
+                    created = datetime.fromisoformat(
+                        str(created_at).replace("Z", "+00:00")
+                    )
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    if created < cutoff_dt:
+                        records_removed += 1
+                        continue
+                except (TypeError, ValueError):
+                    kept_records.append(item)
+                    continue
+                kept_records.append(item)
+
+            if records_removed:
+                self.timeline_messages = kept_records
+                _save(FILES["timelines"], self.timeline_messages)
+                _status(
+                    f"Старих записів шкал видалено: {records_removed}"
+                )
 
         return removed, freed
 
