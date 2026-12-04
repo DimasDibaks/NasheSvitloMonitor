@@ -21,9 +21,7 @@ class MonitorService : Service() {
         const val EXTRA_DELAY = "delay"
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
-        private const val ALERT_CHANNEL_ID = "monitor_internet_alerts"
         private const val NOTIFICATION_ID = 5101
-        private const val ALERT_NOTIFICATION_ID = 5102
         @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var internetLost = false
         private val healthErrors = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -96,7 +94,14 @@ class MonitorService : Service() {
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {
-                instance?.updateNotification(if (value.contains("зупинено")) "Моніторинг не працює" else "Моніторинг працює", !value.contains("зупинено"))
+                instance?.updateNotification(
+                    when {
+                        value.contains("зупинено") -> "Моніторинг не працює"
+                        internetLost -> "Інету ліхтар!"
+                        else -> "Моніторинг працює"
+                    },
+                    !value.contains("зупинено")
+                )
                 MainActivity.updateMonitorStatus(displayMessage)
             }
         }
@@ -174,21 +179,7 @@ class MonitorService : Service() {
         lastStatus = status
         Log.i(TAG, "Стан інтернету змінився: $status")
         Handler(Looper.getMainLooper()).post {
-            updateNotification("Моніторинг працює")
-            val manager = getSystemService(NotificationManager::class.java)
-            if (lost) {
-                manager.notify(
-                    ALERT_NOTIFICATION_ID,
-                    notification(
-                        "Інету ліхтар!",
-                        false,
-                        ALERT_CHANNEL_ID,
-                        true
-                    )
-                )
-            } else {
-                manager.cancel(ALERT_NOTIFICATION_ID)
-            }
+            updateNotification(status)
             MainActivity.updateMonitorStatus(status)
         }
     }
@@ -208,15 +199,7 @@ class MonitorService : Service() {
                 CHANNEL_ID, "Стан моніторингу",
                 NotificationManager.IMPORTANCE_LOW
             )
-            val alertChannel = NotificationChannel(
-                ALERT_CHANNEL_ID, "Попередження про інтернет",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Термінове сповіщення при втраті інтернету"
-                enableVibration(true)
-            }
             manager.createNotificationChannel(statusChannel)
-            manager.createNotificationChannel(alertChannel)
         }
     }
 
@@ -359,8 +342,6 @@ class MonitorService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
         unregisterNetworkMonitoring()
-        getSystemService(NotificationManager::class.java)
-            .cancel(ALERT_NOTIFICATION_ID)
         stopMonitorAndSelfIfRunning()
         if (instance === this) instance = null
         super.onDestroy()

@@ -228,7 +228,7 @@ class MainActivity : Activity() {
         }
 
         mainScreen.addView(text("⚡  Nashe Svitlo Monitor", 25, 0xFF9C27B0.toInt(), true))
-        mainScreen.addView(text("Система резервного моніторингу · версія 1.0.0", 13, muted, false).apply {
+        mainScreen.addView(text("Моніторинг електроенергії", 13, muted, false).apply {
             setPadding(0, dp(5), 0, dp(22))
         })
         mainScreen.addView(section("РОЛЬ ПРИСТРОЮ"))

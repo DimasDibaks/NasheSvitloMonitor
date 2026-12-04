@@ -980,16 +980,18 @@ class Monitor:
         )
 
 
-    async def _cleanup_old_target_messages(self):
-        """Delete deletable target-channel messages older than 24 hours."""
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    async def _cleanup_old_target_messages(self, cutoff=None):
+        """Delete all target messages older than the supplied 24-hour cutoff."""
+        if cutoff is None:
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+
         batch = []
         deleted = 0
-        skipped_service = 0
         skipped_forbidden = 0
 
-        async def delete_batch(message_ids):
+        async def delete_batch(messages):
             nonlocal deleted, skipped_forbidden
+            message_ids = [item[0] for item in messages]
             try:
                 await self.bot.delete_messages(
                     self.bot_target_entity, message_ids
@@ -999,7 +1001,15 @@ class Monitor:
                 if type(exc).__name__ != "MessageDeleteForbiddenError":
                     raise
 
-                for message_id in message_ids:
+                for message_id, pinned in messages:
+                    if pinned:
+                        try:
+                            await self.bot.unpin_message(
+                                self.bot_target_entity, message_id
+                            )
+                        except Exception:
+                            pass
+
                     try:
                         await self.bot.delete_messages(
                             self.bot_target_entity, [message_id]
@@ -1011,11 +1021,6 @@ class Monitor:
                         skipped_forbidden += 1
 
         async for message in self.user.iter_messages(self.target_entity):
-            if getattr(message, "action", None) is not None:
-                if message.date and message.date < cutoff:
-                    skipped_service += 1
-                continue
-
             message_date = message.date
             if message_date is None:
                 continue
@@ -1025,7 +1030,7 @@ class Monitor:
             if message_date >= cutoff:
                 continue
 
-            batch.append(int(message.id))
+            batch.append((int(message.id), bool(getattr(message, "pinned", False))))
             if len(batch) >= 100:
                 await delete_batch(batch)
                 batch.clear()
@@ -1035,7 +1040,6 @@ class Monitor:
 
         return {
             "deleted": deleted,
-            "skipped_service": skipped_service,
             "skipped_forbidden": skipped_forbidden,
         }
 
@@ -1102,7 +1106,14 @@ class Monitor:
                             f"Очищення каналу {reason}: "
                             "видаляю повідомлення та фото старші за 24 години"
                         )
-                        cleanup_result = await self._cleanup_old_target_messages()
+                        cleanup_cutoff = (
+                            self.cleanup_startup_cutoff
+                            if startup_pending
+                            else datetime.now(timezone.utc) - timedelta(hours=24)
+                        )
+                        cleanup_result = await self._cleanup_old_target_messages(
+                            cleanup_cutoff
+                        )
                         deleted = cleanup_result["deleted"]
                         local_removed, local_freed = (
                             await self._cleanup_local_files()
@@ -1119,8 +1130,7 @@ class Monitor:
                         _health_error("cleanup", False)
                         _status(
                             f"Очищення завершено · видалено: {deleted}; "
-                            f"службових пропущено: {cleanup_result['skipped_service']}; "
-                            f"недоступних пропущено: {cleanup_result['skipped_forbidden']}; "
+                            f"недоступних для видалення: {cleanup_result['skipped_forbidden']}; "
                             f"локальних файлів: {local_removed}; "
                             f"звільнено: {local_freed} байт"
                         )
@@ -1395,6 +1405,9 @@ class Monitor:
         _stop_event = asyncio.Event()
         _active_loop = asyncio.get_running_loop()
         _active_monitor = self
+        self.cleanup_startup_cutoff = (
+            datetime.now(timezone.utc) - timedelta(hours=24)
+        )
         poll_task = None
         pin_task = None
         timeline_task = None
