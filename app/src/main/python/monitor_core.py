@@ -369,8 +369,10 @@ class Monitor:
         self.last_schedule_pin = _load(FILES["schedule_pin"], {"id": 0}).get("id", 0)
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self.cleanup_state = _load(FILES["cleanup"], {})
+        self._cleanup_wakeup = asyncio.Event()
         self._locks = {}
         self._process_locks = {}
+        self._pin_lock = asyncio.Lock()
         self._timeline_refresh_lock = asyncio.Lock()
 
     async def _destination_find(self, text):
@@ -763,6 +765,7 @@ class Monitor:
                 if was_disconnected:
                     _health_error("telegram_connection", False)
                     _status("З'єднання з Telegram відновлено")
+                    self._cleanup_wakeup.set()
                     was_disconnected = False
 
                 retry_index = 0
@@ -978,8 +981,8 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self):
-        """Delete all target-channel messages that are at least 48 hours old."""
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+        """Delete all target-channel messages older than 24 hours."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
         batch = []
         deleted = 0
 
@@ -1038,89 +1041,86 @@ class Monitor:
         return removed, freed
 
     async def _cleanup_target_scheduler(self):
-        """Run cleanup at local midnight and retry pending work."""
-        today = datetime.now().astimezone().date().isoformat()
-        last_completed = str(
-            self.cleanup_state.get("last_completed_date", "")
-        )
+        """Clean on startup and once daily at local midnight."""
+        _status("Планувальник очищення запущено: старт + 00:00")
 
-        if not self.cleanup_state.get("pending") and today > last_completed:
-            self.cleanup_state["pending"] = True
-            self.cleanup_state["pending_date"] = today
-            _save(FILES["cleanup"], self.cleanup_state)
-
-        pending_date = self.cleanup_state.get("pending_date", today)
-        _status(
-            f"Перевірка очищення каналу при запуску: {pending_date}"
-        )
-
-        waiting_reported = False
+        startup_pending = True
+        now = datetime.now()
+        next_midnight = now.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) + timedelta(days=1)
+        daily_pending = False
 
         while not _stop_event.is_set():
-            now = datetime.now().astimezone()
-            today = now.date().isoformat()
-            last_completed = str(
-                self.cleanup_state.get("last_completed_date", "")
-            )
+            now = datetime.now()
+            if now >= next_midnight:
+                daily_pending = True
+                next_midnight += timedelta(days=1)
 
-            if today > last_completed and not self.cleanup_state.get("pending"):
-                self.cleanup_state["pending"] = True
-                self.cleanup_state["pending_date"] = today
-                _save(FILES["cleanup"], self.cleanup_state)
-
-            if self.cleanup_state.get("pending"):
-                if self.bot.is_connected() and self.bot_target_entity is not None:
+            if startup_pending or daily_pending:
+                self._cleanup_wakeup.clear()
+                if (
+                    self.bot.is_connected()
+                    and self.bot_target_entity is not None
+                ):
+                    reason = (
+                        "після запуску"
+                        if startup_pending
+                        else "за розкладом о 00:00"
+                    )
                     try:
                         _status(
-                            "Очищення цільового каналу: видаляю повідомлення "
-                            "віком від 48 годин"
+                            f"Очищення каналу {reason}: "
+                            "видаляю повідомлення та фото старші за 24 години"
                         )
                         deleted = await self._cleanup_old_target_messages()
+                        local_removed, local_freed = (
+                            await self._cleanup_local_files()
+                        )
+
+                        if daily_pending:
+                            self.cleanup_state["daily_date"] = (
+                                datetime.now().strftime("%Y-%m-%d")
+                            )
+                            _save(FILES["cleanup"], self.cleanup_state)
+
+                        startup_pending = False
+                        daily_pending = False
                         _health_error("cleanup", False)
-                        local_removed, local_freed = await self._cleanup_local_files()
                         _status(
-                            f"Локальне очищення: файлів {local_removed}, "
-                            f"звільнено {local_freed} байт"
+                            f"Очищення завершено · повідомлень видалено: {deleted}; "
+                            f"локальних файлів: {local_removed}; "
+                            f"звільнено: {local_freed} байт"
                         )
                     except Exception as exc:
                         _health_error("cleanup", True)
                         _status(
-                            "Очищення каналу не виконано: "
-                            f"{type(exc).__name__}: {exc}. "
-                            "Повторю після відновлення доступу."
+                            "Очищення відкладено до відновлення з'єднання: "
+                            f"{type(exc).__name__}: {exc}"
                         )
-                    else:
-                        self.cleanup_state = {
-                            "last_completed_date": today,
-                            "pending": False,
-                        }
-                        _save(FILES["cleanup"], self.cleanup_state)
-                        _status(
-                            f"Очищення каналу завершено · видалено "
-                            f"повідомлень: {deleted}"
-                        )
-                    waiting_reported = False
-                elif not waiting_reported:
+                        try:
+                            await self._cleanup_wakeup.wait()
+                        except asyncio.CancelledError:
+                            raise
+                else:
                     _status(
-                        "Очищення очікує підключення Telegram-бота"
+                        "Очищення очікує відновлення з'єднання з Telegram"
                     )
-                    waiting_reported = True
-
-                timeout = 30
+                    try:
+                        await self._cleanup_wakeup.wait()
+                    except asyncio.CancelledError:
+                        raise
             else:
-                next_midnight = (now + timedelta(days=1)).replace(
-                    hour=0, minute=0, second=0, microsecond=0
+                delay = max(
+                    1.0, (next_midnight - datetime.now()).total_seconds()
                 )
-                timeout = max(
-                    1, (next_midnight - now).total_seconds()
-                )
-
-            try:
-                await asyncio.wait_for(
-                    _stop_event.wait(), timeout=timeout
-                )
-            except asyncio.TimeoutError:
-                pass
+                try:
+                    await asyncio.wait_for(
+                        self._cleanup_wakeup.wait(), timeout=delay
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                self._cleanup_wakeup.clear()
 
     async def _update_timeline_images(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
@@ -1188,22 +1188,23 @@ class Monitor:
         from telethon.tl.types import InputMessagesFilterPinned
 
         message_id = int(message_id)
-        await self.bot.pin_message(
-            self.bot_target_entity, message_id, notify=False
-        )
+        async with self._pin_lock:
+            async for pinned in self.bot.iter_messages(
+                self.bot_target_entity,
+                filter=InputMessagesFilterPinned
+            ):
+                if int(pinned.id) != message_id:
+                    await self.bot.unpin_message(
+                        self.bot_target_entity, int(pinned.id)
+                    )
 
-        async for pinned in self.bot.iter_messages(
-            self.bot_target_entity,
-            filter=InputMessagesFilterPinned
-        ):
-            if int(pinned.id) != message_id:
-                await self.bot.unpin_message(
-                    self.bot_target_entity, int(pinned.id)
-                )
+            await self.bot.pin_message(
+                self.bot_target_entity, message_id, notify=False
+            )
 
-        self.last_pinned = message_id
-        _save(FILES["last_pinned"], {"id": message_id})
-        _health_error("pin", False)
+            self.last_pinned = message_id
+            _save(FILES["last_pinned"], {"id": message_id})
+            _health_error("pin", False)
 
     async def _pin_daily_message(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
@@ -1419,12 +1420,6 @@ class Monitor:
 
             if _stop_event.is_set():
                 return
-
-            local_removed, local_freed = await self._cleanup_local_files()
-            _status(
-                f"Очищення при запуску: файлів {local_removed}, "
-                f"звільнено {local_freed} байт"
-            )
 
             poll_task = asyncio.create_task(self._poll_sources())
             pin_task = asyncio.create_task(self._pin_daily_message())

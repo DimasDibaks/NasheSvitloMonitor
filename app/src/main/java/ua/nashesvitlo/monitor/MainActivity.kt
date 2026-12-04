@@ -55,7 +55,8 @@ class MainActivity : Activity() {
                 if (it < 0) value.length else it
             }
             val line = value.substring(start, end).lowercase()
-            val color = if (errorTerms.any { term -> line.contains(term) }) {
+            val isMonitorErrorLabel = line.trimStart().startsWith("monitor_error")
+            val color = if (!isMonitorErrorLabel && errorTerms.any { term -> line.contains(term) }) {
                 errorColor
             } else {
                 normalColor
@@ -156,7 +157,8 @@ class MainActivity : Activity() {
     private val bg = 0xFF101512.toInt()
     private val panel = 0xFF1B241E.toInt()
     private val green = 0xFF28C76F.toInt()
-    private val muted = 0xFF66BB6A.toInt()
+    private val muted = 0xFF00C853.toInt()
+    private val disabledText = 0xFF9E9E9E.toInt()
     private lateinit var role: Spinner
     private lateinit var delay: EditText
     private lateinit var sources: EditText
@@ -247,6 +249,7 @@ class MainActivity : Activity() {
             "Наприклад, 10", android.text.InputType.TYPE_CLASS_NUMBER
         )
         delay.isEnabled = role.selectedItemPosition == MonitorSettings.ROLE_BACKUP
+        delay.setTextColor(if (delay.isEnabled) 0xFFFFFFFF.toInt() else disabledText)
         delayContainer.addView(card(delay))
         delayContainer.visibility = if (role.selectedItemPosition == MonitorSettings.ROLE_BACKUP) android.view.View.VISIBLE else android.view.View.GONE
         mainScreen.addView(delayContainer)
@@ -255,6 +258,7 @@ class MainActivity : Activity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
                 val backup = position == MonitorSettings.ROLE_BACKUP
                 delay.isEnabled = backup
+                delay.setTextColor(if (backup) 0xFFFFFFFF.toInt() else disabledText)
                 delayContainer.visibility = if (backup) android.view.View.VISIBLE else android.view.View.GONE
                 if (!backup) delay.setText("0")
                 else if (delay.text.isNullOrBlank() || delay.text.toString() == "0") delay.setText("10")
@@ -289,6 +293,7 @@ class MainActivity : Activity() {
         ).apply { setPadding(dp(2), dp(4), dp(2), dp(12)) })
 
         val channelsToggle = section("▶  КАНАЛИ І ГРУПИ").apply {
+            setTextColor(0xFF2196F3.toInt())
             textSize = 15f
             setPadding(dp(12), dp(14), dp(12), dp(14))
             setBackgroundColor(panel)
@@ -362,6 +367,7 @@ class MainActivity : Activity() {
         ))
 
         val authToggle = section("▶  АВТОРИЗАЦІЯ ТГ").apply {
+            setTextColor(0xFF2196F3.toInt())
             textSize = 15f
             setPadding(dp(12), dp(14), dp(12), dp(14))
             setBackgroundColor(panel)
@@ -562,7 +568,7 @@ class MainActivity : Activity() {
         setText(value); hint = hintText; setTextColor(0xFFFFFFFF.toInt()); textSize = 15f
         setHintTextColor(muted); inputType = type
     }
-    private fun section(value: String) = text(value, 11, 0xFFCE93D8.toInt(), true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
+    private fun section(value: String) = text(value, 11, 0xFFBA55D3.toInt(), true).apply { setPadding(dp(2), dp(7), 0, dp(3)) }
     private fun text(value: String, size: Int, color: Int, bold: Boolean) = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(color)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)

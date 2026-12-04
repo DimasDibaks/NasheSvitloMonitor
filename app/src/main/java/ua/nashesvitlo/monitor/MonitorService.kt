@@ -21,7 +21,9 @@ class MonitorService : Service() {
         const val EXTRA_DELAY = "delay"
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
+        private const val ALERT_CHANNEL_ID = "monitor_internet_alerts"
         private const val NOTIFICATION_ID = 5101
+        private const val ALERT_NOTIFICATION_ID = 5102
         @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var internetLost = false
         private val healthErrors = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -167,10 +169,25 @@ class MonitorService : Service() {
 
         internetLost = lost
         val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
+        lastStatus = status
         Log.i(TAG, "Стан інтернету змінився: $status")
         Handler(Looper.getMainLooper()).post {
             updateNotification(status)
-            MainActivity.updateMonitorStatus(lastStatus)
+            val manager = getSystemService(NotificationManager::class.java)
+            if (lost) {
+                manager.notify(
+                    ALERT_NOTIFICATION_ID,
+                    notification(
+                        "Інету ліхтар!",
+                        false,
+                        ALERT_CHANNEL_ID,
+                        true
+                    )
+                )
+            } else {
+                manager.cancel(ALERT_NOTIFICATION_ID)
+            }
+            MainActivity.updateMonitorStatus(status)
         }
     }
 
@@ -184,8 +201,20 @@ class MonitorService : Service() {
         instance = this
         Log.i(TAG, "onCreate: сервіс створено")
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "Стан моніторингу", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+            val manager = getSystemService(NotificationManager::class.java)
+            val statusChannel = NotificationChannel(
+                CHANNEL_ID, "Стан моніторингу",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val alertChannel = NotificationChannel(
+                ALERT_CHANNEL_ID, "Попередження про інтернет",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Термінове сповіщення при втраті інтернету"
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(statusChannel)
+            manager.createNotificationChannel(alertChannel)
         }
     }
 
@@ -287,8 +316,13 @@ class MonitorService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun notification(message: String, ongoing: Boolean = true): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
+    private fun notification(
+        message: String,
+        ongoing: Boolean = true,
+        channelId: String = CHANNEL_ID,
+        alert: Boolean = false
+    ): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channelId)
             else Notification.Builder(this)
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -304,12 +338,18 @@ class MonitorService : Service() {
             .setContentTitle("Nashe Svitlo Monitor")
             .setContentText(message)
             .setOngoing(ongoing)
+            .setAutoCancel(alert)
+            .setPriority(
+                if (alert) Notification.PRIORITY_HIGH
+                else Notification.PRIORITY_LOW
+            )
+            .setDefaults(if (alert) Notification.DEFAULT_ALL else 0)
             .setContentIntent(openAppPendingIntent)
             .build()
     }
 
     private fun updateNotification(message: String, ongoing: Boolean = true) {
-        notificationState = if (internetLost) "Інету ліхтар!" else "Моніторинг працює"
+        notificationState = message
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, notification(notificationState, ongoing))
     }
@@ -317,6 +357,8 @@ class MonitorService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
         unregisterNetworkMonitoring()
+        getSystemService(NotificationManager::class.java)
+            .cancel(ALERT_NOTIFICATION_ID)
         stopMonitorAndSelfIfRunning()
         if (instance === this) instance = null
         super.onDestroy()
