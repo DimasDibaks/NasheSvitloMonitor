@@ -39,11 +39,7 @@ class MainActivity : Activity() {
         latestStatusMessage = message
         val log = MonitorService.diagnosticLog()
         status.text = "●  $message" + if (log.isBlank()) "" else "\n\n$log"
-        status.setTextColor(
-            if (message.contains("помил", true) || message.contains("ліхтар", true))
-                0xFFFFC857.toInt()
-            else green
-        )
+        status.setTextColor(MonitorService.statusColor())
         if (::monitorToggle.isInitialized) updateMonitorToggle()
         refreshFullDiagnostics()
     }
@@ -89,6 +85,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (activeInstance === this@MainActivity && ::status.isInitialized) {
                         status.text = "●  $message\n\n$statusLog\n\n$pythonDiagnostics"
+                        status.setTextColor(MonitorService.statusColor())
                     }
                 }
                 val repeat = synchronized(this) {

@@ -51,6 +51,16 @@ _active_loop = None
 _active_monitor = None
 
 
+def _health_error(subsystem, active):
+    try:
+        from java import jclass
+        jclass("ua.nashesvitlo.monitor.MonitorService").setHealthError(
+            str(subsystem), bool(active)
+        )
+    except Exception:
+        pass
+
+
 def _status(message):
     message = str(message)
     try:
@@ -721,6 +731,7 @@ class Monitor:
                             break
 
                 if was_disconnected:
+                    _health_error("telegram_connection", False)
                     _status("З'єднання з Telegram відновлено")
                     was_disconnected = False
 
@@ -732,6 +743,7 @@ class Monitor:
 
             except Exception as exc:
                 was_disconnected = True
+                _health_error("telegram_connection", True)
                 try:
                     await self.user.disconnect()
                 except Exception:
@@ -832,6 +844,7 @@ class Monitor:
                 _status(f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}")
                 continue
 
+        _health_error("photos", failed > 0)
         _status(
             f"Оновлення фотографій завершено: "
             f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
@@ -946,7 +959,7 @@ class Monitor:
                 message_date = message_date.replace(tzinfo=timezone.utc)
 
             if message_date >= cutoff:
-                break
+                continue
 
             batch.append(int(message.id))
             if len(batch) >= 100:
@@ -986,6 +999,7 @@ class Monitor:
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
+                    _health_error("cleanup", True)
                     _status(
                         f"Не вдалося очистити локальний файл "
                         f"{path.name}: {exc}"
@@ -1026,12 +1040,14 @@ class Monitor:
                             "віком від 48 годин"
                         )
                         deleted = await self._cleanup_old_target_messages()
+                        _health_error("cleanup", False)
                         local_removed, local_freed = await self._cleanup_local_files()
                         _status(
                             f"Локальне очищення: файлів {local_removed}, "
                             f"звільнено {local_freed} байт"
                         )
                     except Exception as exc:
+                        _health_error("cleanup", True)
                         _status(
                             "Очищення каналу не виконано: "
                             f"{type(exc).__name__}: {exc}. "
@@ -1083,6 +1099,7 @@ class Monitor:
                     await self._refresh_timeline_images()
                     break
                 except Exception as exc:
+                    _health_error("photos", True)
                     retry_delay = retry_delays[
                         min(retry_index, len(retry_delays) - 1)
                     ]
@@ -1135,6 +1152,7 @@ class Monitor:
         await self.bot.pin_message(
             self.bot_target_entity, message_id, notify=False
         )
+        _health_error("pin", False)
         previous = int(self.last_pinned or 0)
         self.last_pinned = message_id
         _save(FILES["last_pinned"], {"id": message_id})
@@ -1165,6 +1183,7 @@ class Monitor:
                     delay = 20
 
             except Exception as exc:
+                _health_error("pin", True)
                 delay = retry_delays[
                     min(retry_index, len(retry_delays) - 1)
                 ]

@@ -24,6 +24,7 @@ class MonitorService : Service() {
         private const val NOTIFICATION_ID = 5101
         @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var internetLost = false
+        private val healthErrors = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         private val diagnosticEntries = java.util.ArrayDeque<String>()
         @Volatile private var instance: MonitorService? = null
 
@@ -36,6 +37,22 @@ class MonitorService : Service() {
         @JvmStatic
         fun diagnosticLog(): String = synchronized(diagnosticEntries) {
             diagnosticEntries.joinToString("\n")
+        }
+
+        @JvmStatic
+        fun setHealthError(subsystem: String, active: Boolean) {
+            if (active) healthErrors.add(subsystem) else healthErrors.remove(subsystem)
+            Handler(Looper.getMainLooper()).post {
+                MainActivity.updateMonitorStatus(lastStatus)
+            }
+        }
+
+        @JvmStatic
+        fun statusColor(): Int = when {
+            healthErrors.any { it != "telegram_connection" } -> 0xFFD32F2F.toInt()
+            healthErrors.contains("telegram_connection") && !internetLost -> 0xFFD32F2F.toInt()
+            internetLost -> 0xFF28C76F.toInt()
+            else -> 0xFF2196F3.toInt()
         }
 
         @JvmStatic
@@ -56,10 +73,10 @@ class MonitorService : Service() {
                 value.contains("connection reset") ||
                 value.contains("connection refused")
 
-            if (connectionLost) {
-                internetLost = !(instance?.hasValidatedInternet() ?: false)
-            } else if (value.contains("зупинено")) {
-                internetLost = false
+            if (value.startsWith("помилка:")) {
+                healthErrors.add("service")
+            } else {
+                healthErrors.remove("service")
             }
 
             val displayMessage = when {
@@ -150,12 +167,10 @@ class MonitorService : Service() {
 
         internetLost = lost
         val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
-        lastStatus = status
-
         Log.i(TAG, "Стан інтернету змінився: $status")
         Handler(Looper.getMainLooper()).post {
             updateNotification(status)
-            MainActivity.updateMonitorStatus(status)
+            MainActivity.updateMonitorStatus(lastStatus)
         }
     }
 
@@ -182,6 +197,7 @@ class MonitorService : Service() {
         }
         if (intent?.action == ACTION_START) {
             stopRequested.set(false)
+            healthErrors.clear()
             lastStatus = "Моніторинг запускається"
         }
         val config = SettingsStore.load(this)
