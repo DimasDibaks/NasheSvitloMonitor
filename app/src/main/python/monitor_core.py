@@ -883,18 +883,27 @@ class Monitor:
             f"Оновлення фотографій завершено: "
             f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
         )
-    async def _sync_timeline_history(self):
+    async def _sync_timeline_history(self, cutoff=None):
         _status("Синхронізація: сканую історію цільового каналу")
+        sync_cutoff = cutoff or (
+            datetime.now(timezone.utc) - timedelta(hours=24)
+        )
         saved_records = {
             int(item.get("text_id", item.get("id", 0))): item
             for item in self.timeline_messages
             if item.get("text_id", item.get("id"))
         }
-        messages = [
-            message async for message in self.user.iter_messages(
-                self.target_entity, limit=5000
-            )
-        ]
+        messages = []
+        async for message in self.user.iter_messages(self.target_entity):
+            message_date = message.date
+            if message_date:
+                if message_date.tzinfo is None:
+                    message_date = message_date.replace(
+                        tzinfo=timezone.utc
+                    )
+                if message_date < sync_cutoff:
+                    break
+            messages.append(message)
         messages.reverse()
         photos_by_reply = {}
         for candidate in messages:
@@ -968,7 +977,6 @@ class Monitor:
                 "schedule": schedule,
             })
 
-        sync_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
         for text_id, saved in saved_records.items():
             if any(
                 int(item.get("text_id", item.get("id", 0))) == text_id
@@ -1217,6 +1225,11 @@ class Monitor:
                             if startup_pending
                             else datetime.now(timezone.utc) - timedelta(hours=24)
                         )
+                        _status(
+                            "Очищення: синхронізую часові мітки шкал із Telegram"
+                        )
+                        await self._sync_timeline_history(cleanup_cutoff)
+
                         cleanup_result = await self._cleanup_old_target_messages(
                             cleanup_cutoff
                         )
