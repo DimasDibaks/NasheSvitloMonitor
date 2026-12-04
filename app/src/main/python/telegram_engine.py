@@ -28,37 +28,39 @@ def monitor_error_log():
 
 
 def monitor_storage_diagnostics():
-    """Return private storage paths and timeline image metadata."""
+    """Read-only diagnostics for timeline storage and backups."""
     import json
 
     data_dir = HOME / "monitor_data"
     lines = [
         f"HOME: {HOME}",
-        f"HOME існує: {HOME.exists()}",
         f"DATA_DIR: {data_dir}",
         f"DATA_DIR існує: {data_dir.exists()}",
     ]
 
-    images = sorted(
-        data_dir.glob("timeline_*.png"),
-        key=lambda item: item.stat().st_mtime,
-        reverse=True
+    files = sorted(
+        (item for item in data_dir.iterdir() if item.is_file()),
+        key=lambda item: item.name
     ) if data_dir.exists() else []
 
-    lines.append(f"PNG-файлів: {len(images)}")
-    for path in images[:30]:
+    lines.append(f"Усього файлів у monitor_data: {len(files)}")
+    for path in files[:100]:
         stat = path.stat()
-        modified = __import__("datetime").datetime.fromtimestamp(
-            stat.st_mtime
-        ).astimezone().isoformat(timespec="seconds")
-        lines.append(
-            f"PNG: {path.name} | {stat.st_size} байт | {modified}"
-        )
+        lines.append(f"ФАЙЛ: {path.name} | {stat.st_size} байт")
+
+    candidates = [
+        path for path in files
+        if "timeline" in path.name.lower()
+        or path.name.lower().endswith((".json", ".json.bak", ".json.old"))
+    ]
+    lines.append(f"Файлів-кандидатів для відновлення: {len(candidates)}")
+    for path in candidates:
+        lines.append(f"КАНДИДАТ: {path.name} | {path.stat().st_size} байт")
 
     timeline_file = data_dir / "timeline_messages.json"
     try:
         records = json.loads(timeline_file.read_text(encoding="utf-8"))
-        lines.append(f"Записів шкал: {len(records)}")
+        lines.append(f"Записів шкал у timeline_messages.json: {len(records)}")
         for record in records[-15:]:
             lines.append(
                 f"Шкала: дата={record.get('date')} | "

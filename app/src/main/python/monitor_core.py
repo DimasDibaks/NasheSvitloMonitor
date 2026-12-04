@@ -164,19 +164,55 @@ def _is_emergency_cancel(text):
 
 def _extract_group_schedule(text, groups):
     result = {}
+    current_group = None
+    collected = {}
+
     for line in (text or "").splitlines():
+        matched = False
+
         for group in groups:
             escaped = re.escape(str(group))
-            pattern = re.compile(
+
+            inline = re.compile(
                 rf"^\s*>?\s*(?:група|групи)\s*{escaped}(?![\d.])\s*[:：]\s*(.*?)\s*$",
                 re.I
             )
-            match = pattern.match(line)
-            if not match:
-                continue
-            value = match.group(1).strip()
-            if _parse_intervals(value):
-                result[str(group)] = value
+            header = re.compile(
+                rf"^\s*>?\s*(?:група|групи)\s*{escaped}(?![\d.])\s*[!:：]?\s*$",
+                re.I
+            )
+
+            match = inline.match(line)
+            if match:
+                value = match.group(1).strip()
+                if _parse_intervals(value):
+                    result[str(group)] = value
+                current_group = None
+                matched = True
+                break
+
+            if header.match(line):
+                current_group = str(group)
+                collected.setdefault(current_group, [])
+                matched = True
+                break
+
+        if matched:
+            continue
+
+        if current_group is not None:
+            interval = re.match(
+                r"^\s*>?\s*інтервал\s+\d+\s*[-–—:]\s*(.*?)\s*$",
+                line,
+                re.I
+            )
+            if interval and _parse_intervals(interval.group(1)):
+                collected[current_group].append(interval.group(1).strip())
+
+    for group, intervals in collected.items():
+        if intervals:
+            result[group] = ", ".join(intervals)
+
     return result
 
 
@@ -999,6 +1035,19 @@ class Monitor:
 
             if created >= sync_cutoff:
                 records.append(saved)
+
+        has_schedule_messages = any(
+            "🇺🇦НАША ГРУПА🔱" in (message.message or "")
+            for message in messages
+        )
+        if saved_records and not records and (
+            not messages or has_schedule_messages
+        ):
+            _status(
+                "Синхронізацію перервано: Telegram не повернув "
+                "жодного придатного розкладу; локальні записи збережено"
+            )
+            return
 
         records.sort(
             key=lambda item: int(item.get("text_id", item.get("id", 0)))
