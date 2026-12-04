@@ -157,6 +157,7 @@ def _is_emergency_cancel(text):
         "аварійні відключення світла у києві скасовано",
         "графіки відключень скасовано",
         "графіки відключень скасовані",
+        "діють графіки погодинних відключень",
     )
     return any(phrase in value for phrase in phrases)
 
@@ -598,9 +599,38 @@ class Monitor:
                     return False
                 self.emergency_active = False
                 _save(FILES["emergency"], self.emergency_active)
+
+                emergency_pin_id = int(self.emergency_pin or 0)
+                previous_pinned_id = int(self.last_pinned or 0)
                 schedule_id = self._latest_schedule_message_id()
+
                 if schedule_id:
                     await self._pin_message(schedule_id)
+
+                already_unpinned = (
+                    schedule_id
+                    and int(schedule_id) != previous_pinned_id
+                    and emergency_pin_id == previous_pinned_id
+                )
+
+                if (
+                    emergency_pin_id
+                    and emergency_pin_id != int(schedule_id or 0)
+                    and not already_unpinned
+                ):
+                    try:
+                        await self.bot.unpin_message(
+                            self.bot_target_entity, emergency_pin_id
+                        )
+                    except Exception as exc:
+                        _status(f"Не вдалося зняти аварійне закріплення: {exc}")
+                        _health_error("pin", True)
+
+                if not schedule_id and emergency_pin_id:
+                    if int(self.last_pinned or 0) == emergency_pin_id:
+                        self.last_pinned = 0
+                        _save(FILES["last_pinned"], {"id": 0})
+
                 self.emergency_pin = 0
                 _save(FILES["emergency_pin"], {"id": 0})
                 await self._refresh_timeline_images()
@@ -1130,20 +1160,26 @@ class Monitor:
                         pass
 
     def _latest_schedule_message_id(self):
+        today = datetime.now().strftime("%d.%m.%Y")
         records = []
-        if self.last_schedule_pin:
-            records.append((datetime.min, int(self.last_schedule_pin)))
+
         for record in self.timeline_messages:
             try:
-                date_value = datetime.strptime(str(record["date"]), "%d.%m.%Y")
-                message_id = int(record.get("text_id", record["id"]))
-                records.append((date_value, message_id))
+                if str(record["date"]) != today:
+                    continue
+                message_id = int(
+                    record.get("text_id") or record.get("id") or 0
+                )
+                if message_id:
+                    records.append(message_id)
             except (KeyError, TypeError, ValueError):
                 continue
-        today = datetime.now().strftime("%d.%m.%Y")
-        if self.daily_messages.get(today):
-            records.append((datetime.now(), int(self.daily_messages[today])))
-        return max(records, key=lambda item: item[1])[1] if records else None
+
+        daily_message_id = self.daily_messages.get(today)
+        if daily_message_id:
+            records.append(int(daily_message_id))
+
+        return max(records) if records else None
 
     async def _pin_message(self, message_id):
         message_id = int(message_id)
