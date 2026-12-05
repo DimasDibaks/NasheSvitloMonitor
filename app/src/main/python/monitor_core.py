@@ -465,6 +465,7 @@ class Monitor:
         self.cleanup_state = _load(FILES["cleanup"], {})
         self._cleanup_wakeup = asyncio.Event()
         self._network_wakeup = asyncio.Event()
+        self._timeline_wakeup = asyncio.Event()
         self._locks = {}
         self._process_locks = {}
         self._history_syncing = False
@@ -1160,6 +1161,7 @@ class Monitor:
                     _status("З'єднання з Telegram відновлено")
                     self._cleanup_wakeup.set()
                     self._history_syncing = False
+                    self._timeline_wakeup.set()
                     was_disconnected = False
 
                 retry_index = 0
@@ -2052,6 +2054,24 @@ class Monitor:
     async def _update_timeline_images(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
 
+        async def wait_for_timeline_signal(timeout):
+            stop_task = asyncio.create_task(_stop_event.wait())
+            wake_task = asyncio.create_task(self._timeline_wakeup.wait())
+            try:
+                await asyncio.wait(
+                    (stop_task, wake_task),
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for task in (stop_task, wake_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(
+                    stop_task, wake_task, return_exceptions=True
+                )
+                self._timeline_wakeup.clear()
+
         while not _stop_event.is_set():
             retry_index = 0
             while not _stop_event.is_set():
@@ -2071,23 +2091,13 @@ class Monitor:
                         f"{type(exc).__name__}: {exc!r}. "
                         f"Наступна спроба через {retry_delay} с."
                     )
-                    try:
-                        await asyncio.wait_for(
-                            _stop_event.wait(), timeout=retry_delay
-                        )
-                    except asyncio.TimeoutError:
-                        pass
+                    await wait_for_timeline_signal(retry_delay)
 
             if not _stop_event.is_set():
                 now = datetime.now().timestamp()
                 delay = (-now) % 1800
                 if delay:
-                    try:
-                        await asyncio.wait_for(
-                            _stop_event.wait(), timeout=delay
-                        )
-                    except asyncio.TimeoutError:
-                        pass
+                    await wait_for_timeline_signal(delay)
 
     def _latest_schedule_message_id(self):
         today = datetime.now().strftime("%d.%m.%Y")
