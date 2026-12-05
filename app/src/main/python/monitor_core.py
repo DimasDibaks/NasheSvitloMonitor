@@ -2427,7 +2427,21 @@ class Monitor:
                     break
 
                 for task in done:
-                    task.result()
+                    try:
+                        task.result()
+                    except asyncio.CancelledError:
+                        details = (
+                            f"\n[{datetime.now().isoformat(timespec='seconds')}] "
+                            f"НЕОЧІКУВАНЕ СКАСУВАННЯ ФОНОВОЇ ЗАДАЧІ: "
+                            f"{task.get_name()}\n"
+                            f"Coroutine: {task.get_coro()!r}\n"
+                            f"{traceback.format_exc()}\n"
+                        )
+                        with (DATA_DIR / "monitor_error.log").open(
+                            "a", encoding="utf-8"
+                        ) as log:
+                            log.write(details)
+                        raise
                     raise RuntimeError(
                         f"Фонова задача {task.get_name()} "
                         f"завершилася несподівано"
