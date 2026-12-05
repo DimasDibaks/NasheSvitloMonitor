@@ -1178,36 +1178,16 @@ class Monitor:
         }
 
     async def _cleanup_local_files(self):
-        """Remove generated files and timeline records older than 24 hours."""
+        """Keep only files needed by current timeline records."""
         cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=24)
         cutoff_ts = cutoff_dt.timestamp()
         removed = 0
         freed = 0
 
         async with self._timeline_refresh_lock:
-            candidates = list(DATA_DIR.glob("timeline_*.png"))
-            candidates.extend(DATA_DIR.glob("*.tmp"))
-
-            for path in candidates:
-                try:
-                    stat = path.stat()
-                    if stat.st_mtime >= cutoff_ts:
-                        continue
-                    size = stat.st_size
-                    path.unlink()
-                    removed += 1
-                    freed += size
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    _health_error("cleanup", True)
-                    _status(
-                        f"Не вдалося очистити локальний файл "
-                        f"{path.name}: {exc}"
-                    )
-
             kept_records = []
             records_removed = 0
+
             for item in self.timeline_messages:
                 created_at = item.get("created_at")
                 if not created_at:
@@ -1223,16 +1203,51 @@ class Monitor:
                         records_removed += 1
                         continue
                 except (TypeError, ValueError):
-                    kept_records.append(item)
-                    continue
+                    pass
                 kept_records.append(item)
 
             if records_removed:
                 self.timeline_messages = kept_records
                 _save(FILES["timelines"], self.timeline_messages)
-                _status(
-                    f"Старих записів шкал видалено: {records_removed}"
-                )
+                _status(f"Старих записів шкал видалено: {records_removed}")
+
+            referenced_photo_ids = set()
+            for item in self.timeline_messages:
+                try:
+                    photo_id = item.get("photo_id")
+                    if photo_id is not None:
+                        referenced_photo_ids.add(int(photo_id))
+                except (TypeError, ValueError):
+                    pass
+
+            candidates = list(DATA_DIR.glob("timeline_*.png"))
+            candidates.extend(DATA_DIR.glob("*.tmp"))
+
+            for path in candidates:
+                try:
+                    stat = path.stat()
+                    if path.suffix.lower() == ".png":
+                        suffix = path.stem.removeprefix("timeline_")
+                        if suffix.isdigit():
+                            if int(suffix) in referenced_photo_ids:
+                                continue
+                        elif stat.st_mtime >= cutoff_ts:
+                            continue
+                    elif stat.st_mtime >= cutoff_ts:
+                        continue
+
+                    size = stat.st_size
+                    path.unlink()
+                    removed += 1
+                    freed += size
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    _health_error("cleanup", True)
+                    _status(
+                        f"Не вдалося очистити локальний файл "
+                        f"{path.name}: {exc}"
+                    )
 
         return removed, freed
 

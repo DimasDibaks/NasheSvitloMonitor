@@ -48,14 +48,14 @@ def monitor_storage_diagnostics():
         stat = path.stat()
         lines.append(f"ФАЙЛ: {path.name} | {stat.st_size} байт")
 
-    candidates = [
+    timeline_images = [
         path for path in files
-        if "timeline" in path.name.lower()
-        or path.name.lower().endswith((".json", ".json.bak", ".json.old"))
+        if path.name.lower().startswith("timeline_")
+        and path.suffix.lower() == ".png"
     ]
-    lines.append(f"Файлів-кандидатів для відновлення: {len(candidates)}")
-    for path in candidates:
-        lines.append(f"КАНДИДАТ: {path.name} | {path.stat().st_size} байт")
+    lines.append(f"Локальних PNG шкал: {len(timeline_images)}")
+    for path in timeline_images:
+        lines.append(f"PNG шкали: {path.name} | {path.stat().st_size} байт")
 
     timeline_file = data_dir / "timeline_messages.json"
     try:
