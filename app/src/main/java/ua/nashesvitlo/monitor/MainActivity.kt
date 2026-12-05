@@ -56,7 +56,10 @@ class MainActivity : Activity() {
             }
             val line = value.substring(start, end).lowercase()
             val isMonitorErrorLabel = line.trimStart().startsWith("monitor_error")
-            val color = if (!isMonitorErrorLabel && errorTerms.any { term -> line.contains(term) }) {
+            val isEmptyMonitorErrorFile = line.contains("monitor_error.log") &&
+                Regex("""\|\s*0\s*байт""").containsMatchIn(line)
+            val color = if (!isMonitorErrorLabel && !isEmptyMonitorErrorFile &&
+                errorTerms.any { term -> line.contains(term) }) {
                 errorColor
             } else {
                 normalColor
