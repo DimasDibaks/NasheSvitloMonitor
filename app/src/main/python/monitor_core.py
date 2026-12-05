@@ -408,6 +408,7 @@ class Monitor:
         self._cleanup_wakeup = asyncio.Event()
         self._locks = {}
         self._process_locks = {}
+        self._history_syncing = False
         self._pin_lock = asyncio.Lock()
         self._timeline_refresh_lock = asyncio.Lock()
 
@@ -449,11 +450,11 @@ class Monitor:
         )
         return int(text_message_id), int(photo_sent.id)
 
-    async def _send_failover(self, source_chat_id, source_message_id, outgoing):
+    async def _send_failover(self, source_chat_id, source_message_id, outgoing, historical=False):
         lock_key = f"{source_chat_id}:{source_message_id}"
         lock = self._locks.setdefault(lock_key, asyncio.Lock())
         async with lock:
-            if self.role == 1:
+            if self.role == 1 and not historical:
                 await asyncio.sleep(self.backup_delay)
             sent_ids = []
             for text in outgoing:
@@ -474,12 +475,12 @@ class Monitor:
                 sent_ids.append(sent.id)
             return sent_ids
 
-    async def _send_timeline_failover(self, source_chat_id, source_message_id, caption, schedule, date_value):
+    async def _send_timeline_failover(self, source_chat_id, source_message_id, caption, schedule, date_value, historical=False):
         lock_key = f"{source_chat_id}:{source_message_id}"
         lock = self._locks.setdefault(lock_key, asyncio.Lock())
 
         async with lock:
-            if self.role == 1:
+            if self.role == 1 and not historical:
                 await asyncio.sleep(self.backup_delay)
 
             existing_id = await self._destination_find(caption)
@@ -536,10 +537,10 @@ class Monitor:
                 caption, schedule, date_value, existing_id
             )
 
-    async def _send_source_post(self, message, chat_name, text, emergency=False):
+    async def _send_source_post(self, message, chat_name, text, emergency=False, historical=False):
         if emergency:
             outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
-            sent_ids = await self._send_failover(message.chat_id, message.id, outgoing)
+            sent_ids = await self._send_failover(message.chat_id, message.id, outgoing, historical)
             message_id = sent_ids[0] if sent_ids else None
             if message_id is None:
                 message_id = await self._destination_find(outgoing[0])
@@ -585,7 +586,7 @@ class Monitor:
             caption = "\n".join(short_lines)
 
             text_message_id, photo_message_id = await self._send_timeline_failover(
-                message.chat_id, message.id, caption, schedule, date_value
+                message.chat_id, message.id, caption, schedule, date_value, historical
             )
             message_id = text_message_id
             if message_id is None:
@@ -623,7 +624,7 @@ class Monitor:
         _save(FILES["last_source"], self.last_source)
         return int(message_id) if message_id is not None else None
 
-    async def process_message(self, message, chat_name):
+    async def process_message(self, message, chat_name, historical=False):
         text = message.message or ""
         if not text.strip():
             return True
@@ -633,7 +634,7 @@ class Monitor:
             if self.processed.get(key):
                 return True
             if _is_emergency_cancel(text):
-                sent_id = await self._send_source_post(message, chat_name, text, emergency=True)
+                sent_id = await self._send_source_post(message, chat_name, text, emergency=True, historical=historical)
                 if sent_id is None:
                     return False
                 self.emergency_active = False
@@ -675,7 +676,7 @@ class Monitor:
                 await self._refresh_timeline_images()
             elif _is_emergency(text):
                 emergency_id = await self._send_source_post(
-                    message, chat_name, text, emergency=True
+                    message, chat_name, text, emergency=True, historical=historical
                 )
                 if emergency_id is None:
                     return False
@@ -700,7 +701,7 @@ class Monitor:
                     _save(FILES["processed"], self.processed)
                     return True
                 sent_id = await self._send_source_post(
-                    message, chat_name, text, emergency=False
+                    message, chat_name, text, emergency=False, historical=historical
                 )
                 if sent_id is None:
                     return False
@@ -719,6 +720,8 @@ class Monitor:
         try:
             for entity in source_entities:
                 async def handler(event, source=entity):
+                    if self._history_syncing:
+                        return
                     await self.process_message(
                         event.message,
                         getattr(source, "title", None)
@@ -757,6 +760,7 @@ class Monitor:
             try:
                 if not self.user.is_connected():
                     was_disconnected = True
+                    self._history_syncing = True
                     _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
                     await asyncio.wait_for(self.user.connect(), timeout=20)
                     if not await self.user.is_user_authorized():
@@ -764,6 +768,7 @@ class Monitor:
 
                 if not self.bot.is_connected():
                     was_disconnected = True
+                    self._history_syncing = True
                     _status("З'єднання Telegram-бота відсутнє. Перепідключення...")
                     await asyncio.wait_for(self.bot.connect(), timeout=20)
                     if not await self.bot.is_user_authorized():
@@ -778,6 +783,7 @@ class Monitor:
                 if was_disconnected:
                     await self._refresh_entities_and_handlers()
 
+                history_sync_complete = True
                 for entity in self.source_entities:
                     chat_id = str(entity.id)
                     last_id = int(self.last_ids.get(chat_id, 0))
@@ -789,20 +795,30 @@ class Monitor:
                     async for message in self.user.iter_messages(
                         entity, min_id=last_id, reverse=True
                     ):
-                        ok = await self.process_message(message, chat_name)
+                        ok = await self.process_message(
+                            message, chat_name, historical=was_disconnected
+                        )
                         if not ok:
+                            if was_disconnected:
+                                history_sync_complete = False
                             break
 
                         self.last_ids[chat_id] = int(message.id)
                         _save(FILES["last_ids"], self.last_ids)
 
                         if _stop_event.is_set():
+                            if was_disconnected:
+                                history_sync_complete = False
                             break
 
-                if was_disconnected:
+                    if was_disconnected and not history_sync_complete:
+                        break
+
+                if was_disconnected and history_sync_complete:
                     _health_error("telegram_connection", False)
                     _status("З'єднання з Telegram відновлено")
                     self._cleanup_wakeup.set()
+                    self._history_syncing = False
                     was_disconnected = False
 
                 retry_index = 0
@@ -813,6 +829,7 @@ class Monitor:
 
             except Exception as exc:
                 was_disconnected = True
+                self._history_syncing = True
                 _health_error("telegram_connection", True)
                 try:
                     await self.user.disconnect()
