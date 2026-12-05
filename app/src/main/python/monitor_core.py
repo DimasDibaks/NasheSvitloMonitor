@@ -1290,6 +1290,22 @@ class Monitor:
             messages.append(message)
         messages.reverse()
 
+        history_message_ids = {int(message.id) for message in messages}
+        protected_pin_target_ids = set()
+        protected_values = [
+            self.emergency_pin,
+            self.last_pinned,
+            self.last_schedule_pin,
+            self.emergency_message.get("id"),
+            *self.daily_messages.values(),
+        ]
+        for value in protected_values:
+            try:
+                if value is not None and int(value) > 0:
+                    protected_pin_target_ids.add(int(value))
+            except (TypeError, ValueError):
+                pass
+
         for candidate in messages[-30:]:
             action = getattr(candidate, "action", None)
             reply = getattr(candidate, "reply_to", None)
@@ -1316,7 +1332,7 @@ class Monitor:
             action = getattr(candidate, "action", None)
             if (
                 action is not None
-                and type(action).__name__ == "MessageActionPin"
+                and type(action).__name__ == "MessageActionPinMessage"
                 and reply_id is not None
             ):
                 pin_services_by_reply.setdefault(
@@ -1518,6 +1534,34 @@ class Monitor:
                 deduplicated.append(saved)
 
         records = deduplicated
+
+        orphan_pin_service_ids = set()
+        for reply_id, service_ids in pin_services_by_reply.items():
+            if (
+                reply_id not in history_message_ids
+                and reply_id not in protected_pin_target_ids
+            ):
+                orphan_pin_service_ids.update(service_ids)
+
+        if records and orphan_pin_service_ids:
+            latest_record = max(
+                records,
+                key=lambda item: int(
+                    item.get("text_id", item.get("id", 0))
+                )
+            )
+            existing_orphans = {
+                int(value)
+                for value in (latest_record.get("orphan_message_ids") or [])
+                if value is not None
+            }
+            latest_record["orphan_message_ids"] = sorted(
+                existing_orphans | orphan_pin_service_ids
+            )
+            _status(
+                f"Знайдено застарілих службових закріплень: "
+                f"{len(orphan_pin_service_ids)}; передано на очищення"
+            )
 
         has_schedule_messages = any(
             "🇺🇦НАША ГРУПА🔱" in (message.message or "")
