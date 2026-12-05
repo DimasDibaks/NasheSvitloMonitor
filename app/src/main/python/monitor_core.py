@@ -48,6 +48,7 @@ FILES = {
     "emergency_pin": DATA_DIR / "last_emergency_pinned_message.json",
     "timelines": DATA_DIR / "timeline_messages.json",
     "emergency": DATA_DIR / "emergency_state.json",
+    "emergency_message": DATA_DIR / "emergency_message.json",
     "cleanup": DATA_DIR / "cleanup_state.json",
 }
 
@@ -254,6 +255,33 @@ def _parse_intervals(value):
     return intervals
 
 
+def _schedule_expiry(record):
+    """Return the local datetime when the schedule's final interval ends."""
+    try:
+        date_value = datetime.strptime(
+            str(record["date"]), "%d.%m.%Y"
+        ).date()
+        intervals = [
+            interval
+            for value in record.get("schedule", {}).values()
+            for interval in _parse_intervals(value)
+        ]
+        if not intervals:
+            return None
+        final_end = max(end for _, end in intervals)
+        return datetime.combine(
+            date_value, datetime.min.time()
+        ) + timedelta(minutes=final_end)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _schedule_is_expired(record, now=None):
+    current = now or datetime.now()
+    expiry = _schedule_expiry(record)
+    return expiry is not None and expiry <= current
+
+
 def _format_clock(minutes):
     hour, minute = divmod(minutes, 60)
     return f"{hour}:{minute:02d}" if minute else str(hour)
@@ -428,6 +456,9 @@ class Monitor:
         self.daily_messages = _load(FILES["daily"], {})
         self.timeline_messages = _load(FILES["timelines"], [])
         self.emergency_active = bool(_load(FILES["emergency"], False))
+        self.emergency_message = _load(FILES["emergency_message"], {})
+        if not isinstance(self.emergency_message, dict):
+            self.emergency_message = {}
         self.last_pinned = _load(FILES["last_pinned"], {"id": 0}).get("id", 0)
         self.last_schedule_pin = _load(FILES["schedule_pin"], {"id": 0}).get("id", 0)
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
@@ -456,6 +487,84 @@ class Monitor:
             if message.message and message.message.strip():
                 return message.message
         return ""
+
+    async def _delete_target_message_ids(self, message_ids):
+        """Unpin and delete only the explicitly supplied target messages."""
+        deleted_ids = set()
+
+        async def call_with_retry(client, method, message_id):
+            action = getattr(client, method)
+            entity = (
+                self.bot_target_entity
+                if client is self.bot
+                else self.target_entity
+            )
+            try:
+                if method == "unpin_message":
+                    await action(entity, message_id)
+                else:
+                    await action(entity, [message_id])
+                return None
+            except Exception as exc:
+                wait = getattr(exc, "seconds", None)
+                if wait is not None:
+                    await asyncio.sleep(float(wait) + 1)
+                    try:
+                        if method == "unpin_message":
+                            await action(entity, message_id)
+                        else:
+                            await action(entity, [message_id])
+                        return None
+                    except Exception as retry_exc:
+                        return retry_exc
+                return exc
+
+        for value in set(message_ids):
+            try:
+                message_id = int(value)
+            except (TypeError, ValueError):
+                continue
+
+            try:
+                message = await self.user.get_messages(
+                    self.target_entity, ids=message_id
+                )
+                if message and getattr(message, "pinned", False):
+                    error = await call_with_retry(
+                        self.bot, "unpin_message", message_id
+                    )
+                    if error is not None:
+                        error = await call_with_retry(
+                            self.user, "unpin_message", message_id
+                        )
+                    if error is not None:
+                        _status(
+                            f"Не вдалося зняти закріплення {message_id}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+
+                error = await call_with_retry(
+                    self.bot, "delete_messages", message_id
+                )
+                if error is not None:
+                    error = await call_with_retry(
+                        self.user, "delete_messages", message_id
+                    )
+
+                if error is None:
+                    deleted_ids.add(message_id)
+                else:
+                    _status(
+                        f"Не вдалося видалити повідомлення {message_id}: "
+                        f"{type(error).__name__}: {error}"
+                    )
+            except Exception as exc:
+                _status(
+                    f"Помилка видалення повідомлення {message_id}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+        return deleted_ids
 
     async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
@@ -565,6 +674,103 @@ class Monitor:
                 caption, schedule, date_value, existing_id
             )
 
+    async def _replace_schedule_for_date(
+        self, day_key, preserve_message_ids=None
+    ):
+        """Remove previous schedule messages while preserving the new post."""
+        preserve_ids = {
+            int(value) for value in (preserve_message_ids or set())
+            if value is not None
+        }
+        old_records = [
+            item for item in self.timeline_messages
+            if str(item.get("date", "")) == str(day_key)
+        ]
+        if not old_records:
+            return set()
+
+        message_ids = set()
+        for item in old_records:
+            for value in (
+                item.get("text_id", item.get("id")),
+                item.get("photo_id"),
+            ):
+                try:
+                    if value is not None:
+                        message_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+        message_ids.difference_update(preserve_ids)
+        deleted_ids = await self._delete_target_message_ids(message_ids)
+        orphan_ids = message_ids - deleted_ids
+
+        kept_records = []
+        removed_records = 0
+        for item in self.timeline_messages:
+            record_ids = set()
+            for value in (
+                item.get("text_id", item.get("id")),
+                item.get("photo_id"),
+            ):
+                try:
+                    if value is not None and int(value) > 0:
+                        record_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+            remaining_ids = record_ids - preserve_ids
+            if (
+                str(item.get("date", "")) == str(day_key)
+                and record_ids
+                and remaining_ids.issubset(deleted_ids | orphan_ids)
+            ):
+                removed_records += 1
+                continue
+            kept_records.append(item)
+
+        self.timeline_messages = kept_records
+        _save(FILES["timelines"], self.timeline_messages)
+
+        daily_id = self.daily_messages.get(str(day_key))
+        if daily_id is not None:
+            try:
+                if int(daily_id) in deleted_ids:
+                    self.daily_messages.pop(str(day_key), None)
+                    _save(FILES["daily"], self.daily_messages)
+            except (TypeError, ValueError):
+                pass
+
+        if int(self.last_schedule_pin or 0) in deleted_ids:
+            self.last_schedule_pin = 0
+            _save(FILES["schedule_pin"], {"id": 0})
+
+        if int(self.last_pinned or 0) in deleted_ids:
+            self.last_pinned = 0
+            _save(FILES["last_pinned"], {"id": 0})
+
+        date_file = DATA_DIR / (
+            "timeline_" + datetime.strptime(
+                str(day_key), "%d.%m.%Y"
+            ).strftime("%Y%m%d") + ".png"
+        )
+        still_referenced = any(
+            str(item.get("date", "")) == str(day_key)
+            for item in self.timeline_messages
+        )
+        if not still_referenced and not preserve_ids:
+            try:
+                date_file.unlink(missing_ok=True)
+            except OSError as exc:
+                _status(f"Не вдалося видалити PNG {date_file.name}: {exc}")
+
+        _status(
+            f"Заміна графіка {day_key}: видалено повідомлень "
+            f"{len(deleted_ids)}, записів {removed_records}, "
+            f"залишено ID для повторного видалення {len(orphan_ids)}"
+        )
+        return orphan_ids
+
     async def _send_source_post(self, message, chat_name, text, emergency=False, historical=False):
         if emergency:
             outgoing = [f"👻КАНАЛ👽 {chat_name}\n\n{text}"]
@@ -620,6 +826,15 @@ class Monitor:
             if message_id is None:
                 return None
 
+            orphan_message_ids = await self._replace_schedule_for_date(
+                day_key,
+                {
+                    int(value)
+                    for value in (text_message_id, photo_message_id)
+                    if value is not None
+                }
+            )
+
             if message_id is not None:
                 self.last_schedule_pin = int(message_id)
                 _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
@@ -631,6 +846,7 @@ class Monitor:
                     "id": int(text_message_id),
                     "text_id": int(text_message_id),
                     "photo_id": int(photo_message_id),
+                    "orphan_message_ids": sorted(orphan_message_ids),
                     "date": day_key,
                     "created_at": datetime.now(timezone.utc).isoformat(),
                     "schedule": schedule,
@@ -641,6 +857,7 @@ class Monitor:
                 ]
                 self.timeline_messages.append(record)
                 _save(FILES["timelines"], self.timeline_messages)
+                self._cleanup_wakeup.set()
 
             self.last_schedule = {
                 "signature": signature,
@@ -662,6 +879,15 @@ class Monitor:
             if self.processed.get(key):
                 return True
             if _is_emergency_cancel(text):
+                if self.emergency_message.get("type") == "cancel":
+                    self.processed[key] = True
+                    _save(FILES["processed"], self.processed)
+                    _status("Повторне скасування пропущено: скасування вже опубліковане")
+                    return True
+
+                previous_emergency_id = int(
+                    self.emergency_message.get("id") or 0
+                )
                 sent_id = await self._send_source_post(message, chat_name, text, emergency=True, historical=historical)
                 if sent_id is None:
                     return False
@@ -701,8 +927,32 @@ class Monitor:
 
                 self.emergency_pin = 0
                 _save(FILES["emergency_pin"], {"id": 0})
+
+                if previous_emergency_id and previous_emergency_id != int(sent_id):
+                    await self._delete_target_message_ids({previous_emergency_id})
+
+                received_date = (
+                    message.date.astimezone().strftime("%Y-%m-%d")
+                    if message.date else datetime.now().strftime("%Y-%m-%d")
+                )
+                self.emergency_message = {
+                    "id": int(sent_id),
+                    "type": "cancel",
+                    "date": received_date,
+                }
+                _save(FILES["emergency_message"], self.emergency_message)
+                self._cleanup_wakeup.set()
                 await self._refresh_timeline_images()
             elif _is_emergency(text):
+                if self.emergency_message.get("type") == "activation":
+                    self.processed[key] = True
+                    _save(FILES["processed"], self.processed)
+                    _status("Повторну аварійну активацію пропущено: активація вже опублікована")
+                    return True
+
+                previous_emergency_id = int(
+                    self.emergency_message.get("id") or 0
+                )
                 emergency_id = await self._send_source_post(
                     message, chat_name, text, emergency=True, historical=historical
                 )
@@ -714,6 +964,21 @@ class Monitor:
                     self.emergency_pin = int(emergency_id)
                     _save(FILES["emergency_pin"], {"id": self.emergency_pin})
                     await self._pin_message(self.emergency_pin)
+
+                if previous_emergency_id and previous_emergency_id != int(emergency_id):
+                    await self._delete_target_message_ids({previous_emergency_id})
+
+                received_date = (
+                    message.date.astimezone().strftime("%Y-%m-%d")
+                    if message.date else datetime.now().strftime("%Y-%m-%d")
+                )
+                self.emergency_message = {
+                    "id": int(emergency_id),
+                    "type": "activation",
+                    "date": received_date,
+                }
+                _save(FILES["emergency_message"], self.emergency_message)
+                self._cleanup_wakeup.set()
                 await self._refresh_timeline_images()
             else:
                 normalized = _norm(text)
@@ -949,7 +1214,10 @@ class Monitor:
 
             try:
                 photo_id = int(photo_value)
-                image_path = DATA_DIR / f"timeline_{photo_id}.png"
+                date_key = datetime.strptime(
+                    str(record["date"]), "%d.%m.%Y"
+                ).strftime("%Y%m%d")
+                image_path = DATA_DIR / f"timeline_{date_key}.png"
                 photo_message = await self.bot.get_messages(
                     self.bot_target_entity, ids=photo_id
                 )
@@ -1015,14 +1283,8 @@ class Monitor:
         }
         messages = []
         async for message in self.user.iter_messages(self.target_entity):
-            message_date = message.date
-            if message_date:
-                if message_date.tzinfo is None:
-                    message_date = message_date.replace(
-                        tzinfo=timezone.utc
-                    )
-                if message_date < sync_cutoff:
-                    break
+            # Schedule dates may be later than their Telegram arrival dates.
+            # Scan the complete target history before deciding what has expired.
             messages.append(message)
         messages.reverse()
         photos_by_reply = {}
@@ -1098,10 +1360,21 @@ class Monitor:
             })
 
         for text_id, saved in saved_records.items():
-            if any(
-                int(item.get("text_id", item.get("id", 0))) == text_id
-                for item in records
-            ):
+            restored = next(
+                (
+                    item for item in records
+                    if int(item.get("text_id", item.get("id", 0))) == text_id
+                ),
+                None
+            )
+            if restored is not None:
+                restored["orphan_message_ids"] = sorted({
+                    int(value)
+                    for value in (
+                        saved.get("orphan_message_ids") or []
+                    )
+                    if value is not None
+                })
                 continue
 
             created_at = saved.get("created_at")
@@ -1117,7 +1390,10 @@ class Monitor:
             except (TypeError, ValueError):
                 continue
 
-            if created >= sync_cutoff:
+            if (
+                created >= sync_cutoff
+                or saved.get("orphan_message_ids")
+            ):
                 records.append(saved)
 
         has_schedule_messages = any(
@@ -1145,13 +1421,154 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
-        """Delete target messages from before the current local day."""
+        """Delete expired schedules and old non-schedule target messages."""
         if cutoff is None:
             cutoff = _cleanup_cutoff()
 
+        now = datetime.now()
+        today = now.date()
         scanned = old_found = deleted = skipped_forbidden = 0
         failed_examples = []
         deleted_ids = set()
+
+        schedule_ids = set()
+        for item in self.timeline_messages:
+            for value in (
+                item.get("text_id", item.get("id")),
+                item.get("photo_id"),
+            ):
+                try:
+                    if value is not None:
+                        schedule_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+            for value in item.get("orphan_message_ids", []):
+                try:
+                    schedule_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+        kept_records = []
+        records_changed = False
+        for item in self.timeline_messages:
+            orphan_ids = set()
+            for value in item.get("orphan_message_ids", []):
+                try:
+                    orphan_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+            if orphan_ids:
+                orphan_deleted = await self._delete_target_message_ids(
+                    orphan_ids
+                )
+                deleted_ids.update(orphan_deleted)
+                deleted += len(orphan_deleted)
+                remaining_orphans = sorted(orphan_ids - orphan_deleted)
+                if remaining_orphans != item.get("orphan_message_ids", []):
+                    item["orphan_message_ids"] = remaining_orphans
+                    records_changed = True
+
+            try:
+                schedule_date = datetime.strptime(
+                    str(item["date"]), "%d.%m.%Y"
+                ).date()
+            except (KeyError, TypeError, ValueError):
+                kept_records.append(item)
+                continue
+
+            expired = schedule_date < today or _schedule_is_expired(item, now)
+            if not expired:
+                kept_records.append(item)
+                continue
+
+            record_ids = set()
+            for value in (
+                item.get("text_id", item.get("id")),
+                item.get("photo_id"),
+            ):
+                try:
+                    if value is not None:
+                        record_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+            remaining_orphans = set()
+            for value in item.get("orphan_message_ids", []):
+                try:
+                    remaining_orphans.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+
+            if not record_ids:
+                if remaining_orphans:
+                    kept_records.append(item)
+                    skipped_forbidden += len(remaining_orphans)
+                else:
+                    kept_records.append(item)
+                continue
+
+            record_deleted = await self._delete_target_message_ids(record_ids)
+            deleted_ids.update(record_deleted)
+            deleted += len(record_deleted)
+
+            failed_record_ids = record_ids - record_deleted
+            if failed_record_ids or remaining_orphans:
+                kept_records.append(item)
+                skipped_forbidden += (
+                    len(failed_record_ids) + len(remaining_orphans)
+                )
+                if len(failed_examples) < 10:
+                    failed_examples.append(
+                        f"Графік {item.get('date')}: не видалено "
+                        f"{sorted(failed_record_ids | remaining_orphans)}"
+                    )
+
+        if (
+            records_changed
+            or len(kept_records) != len(self.timeline_messages)
+        ):
+            self.timeline_messages = kept_records
+            _save(FILES["timelines"], self.timeline_messages)
+
+        emergency_id = 0
+        try:
+            emergency_id = int(self.emergency_message.get("id") or 0)
+        except (TypeError, ValueError):
+            pass
+
+        if (
+            self.emergency_message.get("type") == "cancel"
+            and self.emergency_message.get("date")
+        ):
+            try:
+                cancellation_date = datetime.strptime(
+                    str(self.emergency_message["date"]), "%Y-%m-%d"
+                ).date()
+            except (TypeError, ValueError):
+                cancellation_date = today
+
+            if cancellation_date < today and emergency_id:
+                cancellation_deleted = await self._delete_target_message_ids(
+                    {emergency_id}
+                )
+                deleted_ids.update(cancellation_deleted)
+                deleted += len(cancellation_deleted)
+                if emergency_id in cancellation_deleted:
+                    self.emergency_message = {}
+                    _save(
+                        FILES["emergency_message"],
+                        self.emergency_message
+                    )
+                    if int(self.emergency_pin or 0) == emergency_id:
+                        self.emergency_pin = 0
+                        _save(FILES["emergency_pin"], {"id": 0})
+                else:
+                    skipped_forbidden += 1
+                    if len(failed_examples) < 10:
+                        failed_examples.append(
+                            f"Скасування {emergency_id}: не видалено"
+                        )
 
         async def safe_call(client, entity, method, message_id):
             action = getattr(client, method)
@@ -1175,6 +1592,8 @@ class Monitor:
                         return retry_exc
                 return exc
 
+        protected_emergency_ids = {emergency_id} if emergency_id else set()
+
         async for message in self.user.iter_messages(
             self.target_entity, reverse=True
         ):
@@ -1187,14 +1606,16 @@ class Monitor:
             if message_date >= cutoff:
                 continue
 
-            old_found += 1
             message_id = int(message.id)
-
+            if message_id in schedule_ids or message_id in protected_emergency_ids:
+                continue
             if (
                 self.emergency_active
                 and message_id == int(self.emergency_pin or 0)
             ):
                 continue
+
+            old_found += 1
 
             if getattr(message, "pinned", False):
                 await safe_call(
@@ -1231,33 +1652,21 @@ class Monitor:
                 )
 
         if deleted_ids:
-            kept_records = []
-            removed_records = 0
+            for day_key, value in list(self.daily_messages.items()):
+                try:
+                    if int(value) in deleted_ids:
+                        self.daily_messages.pop(day_key, None)
+                except (TypeError, ValueError):
+                    pass
+            _save(FILES["daily"], self.daily_messages)
 
-            for item in self.timeline_messages:
-                text_id = item.get("text_id", item.get("id"))
-                photo_id = item.get("photo_id")
-                related_ids = set()
+            if int(self.last_schedule_pin or 0) in deleted_ids:
+                self.last_schedule_pin = 0
+                _save(FILES["schedule_pin"], {"id": 0})
 
-                for value in (text_id, photo_id):
-                    try:
-                        if value is not None:
-                            related_ids.add(int(value))
-                    except (TypeError, ValueError):
-                        pass
-
-                if related_ids.intersection(deleted_ids):
-                    removed_records += 1
-                else:
-                    kept_records.append(item)
-
-            if removed_records:
-                self.timeline_messages = kept_records
-                _save(FILES["timelines"], self.timeline_messages)
-                _status(
-                    f"Старих записів шкал видалено разом із повідомленнями: "
-                    f"{removed_records}"
-                )
+            if int(self.last_pinned or 0) in deleted_ids:
+                self.last_pinned = 0
+                _save(FILES["last_pinned"], {"id": 0})
 
         return {
             "scanned": scanned,
@@ -1268,64 +1677,28 @@ class Monitor:
         }
 
     async def _cleanup_local_files(self, cutoff=None):
-        """Keep only files needed by current timeline records."""
-        cutoff_dt = cutoff or _cleanup_cutoff()
-        cutoff_ts = cutoff_dt.timestamp()
+        """Keep PNG files referenced by remaining timeline records."""
         removed = 0
         freed = 0
 
         async with self._timeline_refresh_lock:
-            kept_records = []
-            records_removed = 0
-
+            referenced_dates = set()
             for item in self.timeline_messages:
-                created_at = item.get("created_at")
-                if not created_at:
-                    kept_records.append(item)
+                try:
+                    date_key = datetime.strptime(
+                        str(item["date"]), "%d.%m.%Y"
+                    ).strftime("%Y%m%d")
+                    referenced_dates.add(date_key)
+                except (KeyError, TypeError, ValueError):
                     continue
+
+            for path in DATA_DIR.glob("timeline_*.png"):
                 try:
-                    created = datetime.fromisoformat(
-                        str(created_at).replace("Z", "+00:00")
-                    )
-                    if created.tzinfo is None:
-                        created = created.replace(tzinfo=timezone.utc)
-                    if created < cutoff_dt:
-                        records_removed += 1
-                        continue
-                except (TypeError, ValueError):
-                    pass
-                kept_records.append(item)
-
-            if records_removed:
-                self.timeline_messages = kept_records
-                _save(FILES["timelines"], self.timeline_messages)
-                _status(f"Старих записів шкал видалено: {records_removed}")
-
-            referenced_photo_ids = set()
-            for item in self.timeline_messages:
-                try:
-                    photo_id = item.get("photo_id")
-                    if photo_id is not None:
-                        referenced_photo_ids.add(int(photo_id))
-                except (TypeError, ValueError):
-                    pass
-
-            candidates = list(DATA_DIR.glob("timeline_*.png"))
-            candidates.extend(DATA_DIR.glob("*.tmp"))
-
-            for path in candidates:
-                try:
-                    stat = path.stat()
-                    if path.suffix.lower() == ".png":
-                        suffix = path.stem.removeprefix("timeline_")
-                        if suffix.isdigit() and int(suffix) in referenced_photo_ids:
-                            continue
-                        if stat.st_mtime >= cutoff_ts:
-                            continue
-                    elif stat.st_mtime >= cutoff_ts:
+                    date_key = path.stem.removeprefix("timeline_")
+                    if date_key in referenced_dates:
                         continue
 
-                    size = stat.st_size
+                    size = path.stat().st_size
                     path.unlink()
                     removed += 1
                     freed += size
@@ -1341,8 +1714,8 @@ class Monitor:
         return removed, freed
 
     async def _cleanup_target_scheduler(self):
-        """Clean on startup and once daily at local midnight."""
-        _status("Планувальник очищення запущено: старт + 00:00")
+        """Clean on startup, at local midnight, and at schedule expiry."""
+        _status("Планувальник очищення запущено: старт + 00:00 + завершення графіків")
 
         startup_pending = True
         now = datetime.now()
@@ -1350,6 +1723,7 @@ class Monitor:
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
         daily_pending = False
+        expiry_retry_at = None
 
         while not _stop_event.is_set():
             now = datetime.now()
@@ -1357,22 +1731,52 @@ class Monitor:
                 daily_pending = True
                 next_midnight += timedelta(days=1)
 
-            if startup_pending or daily_pending:
+            deadlines = []
+            for item in self.timeline_messages:
+                expiry = _schedule_expiry(item)
+                if expiry is not None:
+                    deadlines.append(expiry)
+
+            if (
+                self.emergency_message.get("type") == "cancel"
+                and self.emergency_message.get("date")
+            ):
+                try:
+                    cancel_date = datetime.strptime(
+                        str(self.emergency_message["date"]), "%Y-%m-%d"
+                    ).date()
+                    deadlines.append(
+                        datetime.combine(
+                            cancel_date + timedelta(days=1),
+                            datetime.min.time()
+                        )
+                    )
+                except (TypeError, ValueError):
+                    pass
+
+            expired_due = any(deadline <= now for deadline in deadlines)
+            retry_due = (
+                expiry_retry_at is not None and now >= expiry_retry_at
+            )
+            expiry_pending = expired_due and (
+                expiry_retry_at is None or retry_due
+            )
+
+            if startup_pending or daily_pending or expiry_pending:
                 self._cleanup_wakeup.clear()
                 if (
                     self.bot.is_connected()
                     and self.bot_target_entity is not None
                 ):
-                    reason = (
-                        "після запуску"
-                        if startup_pending
-                        else "за розкладом о 00:00"
-                    )
+                    if startup_pending:
+                        reason = "після запуску"
+                    elif daily_pending:
+                        reason = "за розкладом о 00:00"
+                    else:
+                        reason = "після завершення графіка або строку скасування"
+
                     try:
-                        _status(
-                            f"Очищення каналу {reason}: "
-                            "видаляю дані за попередню добу та старіші"
-                        )
+                        _status(f"Очищення каналу {reason}")
                         cleanup_cutoff = _cleanup_cutoff()
                         _status(
                             "Очищення: синхронізую часові мітки шкал із Telegram"
@@ -1382,7 +1786,6 @@ class Monitor:
                         cleanup_result = await self._cleanup_old_target_messages(
                             cleanup_cutoff
                         )
-                        deleted = cleanup_result["deleted"]
                         local_removed, local_freed = (
                             await self._cleanup_local_files(cleanup_cutoff)
                         )
@@ -1399,13 +1802,38 @@ class Monitor:
                         _status(
                             f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
                             f"старих знайдено: {cleanup_result['old_found']}; "
-                            f"видалено: {deleted}; "
+                            f"видалено: {cleanup_result['deleted']}; "
                             f"невдалих: {cleanup_result['skipped_forbidden']}; "
                             f"локальних файлів: {local_removed}; "
                             f"звільнено: {local_freed} байт"
                         )
                         for error in cleanup_result["failed_examples"]:
                             _status(f"Не видалено повідомлення: {error}")
+
+                        remaining_due = any(
+                            (expiry := _schedule_expiry(item)) is not None
+                            and expiry <= datetime.now()
+                            for item in self.timeline_messages
+                        )
+                        if (
+                            self.emergency_message.get("type") == "cancel"
+                            and self.emergency_message.get("date")
+                        ):
+                            try:
+                                cancel_date = datetime.strptime(
+                                    str(self.emergency_message["date"]),
+                                    "%Y-%m-%d"
+                                ).date()
+                                remaining_due = remaining_due or (
+                                    cancel_date < datetime.now().date()
+                                )
+                            except (TypeError, ValueError):
+                                pass
+
+                        expiry_retry_at = (
+                            datetime.now() + timedelta(minutes=5)
+                            if remaining_due else None
+                        )
                     except Exception as exc:
                         _health_error("cleanup", True)
                         _status(
@@ -1425,9 +1853,15 @@ class Monitor:
                     except asyncio.CancelledError:
                         raise
             else:
-                delay = max(
-                    1.0, (next_midnight - datetime.now()).total_seconds()
+                future_deadlines = [
+                    deadline for deadline in deadlines if deadline > now
+                ]
+                wake_at = min(
+                    [next_midnight]
+                    + future_deadlines
+                    + ([expiry_retry_at] if expiry_retry_at else [])
                 )
+                delay = max(1.0, (wake_at - datetime.now()).total_seconds())
                 try:
                     await asyncio.wait_for(
                         self._cleanup_wakeup.wait(), timeout=delay
@@ -1578,10 +2012,63 @@ class Monitor:
 
         self.emergency_active = latest_event[1]
         _save(FILES["emergency"], self.emergency_active)
+
+        expected_type = "activation" if self.emergency_active else "cancel"
+        saved_type = self.emergency_message.get("type")
+        saved_id = self.emergency_message.get("id")
+
+        if saved_type == expected_type and saved_id:
+            _status(
+                f"Екстрений стан відновлено: "
+                f"{'АКТИВНИЙ' if self.emergency_active else 'НЕАКТИВНИЙ'}; "
+                f"ID повідомлення {saved_id}"
+            )
+            return
+
+        restored_message = None
+        async for target_message in self.user.iter_messages(
+            self.target_entity, limit=500
+        ):
+            target_text = getattr(target_message, "message", "") or ""
+            if not target_text.startswith("👻КАНАЛ👽"):
+                continue
+
+            if _is_emergency_cancel(target_text):
+                target_type = "cancel"
+            elif _is_emergency(target_text):
+                target_type = "activation"
+            else:
+                continue
+
+            if target_type == expected_type:
+                restored_message = target_message
+                break
+
+        if restored_message is not None:
+            received_date = (
+                restored_message.date.astimezone().strftime("%Y-%m-%d")
+                if restored_message.date
+                else datetime.now().strftime("%Y-%m-%d")
+            )
+            self.emergency_message = {
+                "id": int(restored_message.id),
+                "type": expected_type,
+                "date": received_date,
+            }
+            _save(FILES["emergency_message"], self.emergency_message)
+            if expected_type == "activation":
+                self.emergency_pin = int(restored_message.id)
+                _save(FILES["emergency_pin"], {"id": self.emergency_pin})
+        else:
+            self.emergency_message = {}
+            _save(FILES["emergency_message"], self.emergency_message)
+
         _status(
             f"Екстрений стан відновлено: "
             f"{'АКТИВНИЙ' if self.emergency_active else 'НЕАКТИВНИЙ'}; "
-            f"повідомлення джерела {latest_event[2]}"
+            f"повідомлення джерела {latest_event[2]}; "
+            f"ID повідомлення каналу: "
+            f"{self.emergency_message.get('id', 'не знайдено')}"
         )
 
     async def _connect_initial_clients(self):
