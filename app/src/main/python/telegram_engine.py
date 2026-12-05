@@ -148,6 +148,12 @@ def session_authorized(api_id: int, api_hash: str):
     return asyncio.run(run())
 
 
+
+def update_internet_status(available: bool):
+    """Forward Android network state to the monitor core."""
+    from monitor_core import update_internet_status as update
+    return update(available)
+
 def start_monitor(api_id: int, api_hash: str, bot_token: str, phone: str,
                   source_chats=None, target: str = "https://t.me/nashe_svitlo",
                   role: int = 0, backup_delay: int = 10, groups=None):

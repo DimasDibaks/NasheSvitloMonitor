@@ -49,6 +49,27 @@ _stop_event = None
 _status_callback = None
 _active_loop = None
 _active_monitor = None
+_internet_available = True
+_internet_event = None
+
+
+def update_internet_status(available):
+    global _internet_available
+    _internet_available = bool(available)
+    try:
+        from java import jclass
+        jclass("ua.nashesvitlo.monitor.MonitorService").logDiagnostic(
+            f"PYTHON BRIDGE: internet_available={_internet_available}"
+        )
+    except Exception:
+        pass
+    loop = _active_loop
+    event = _internet_event
+    if loop is not None and event is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass
 
 
 def _health_error(subsystem, active):
@@ -406,6 +427,7 @@ class Monitor:
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self.cleanup_state = _load(FILES["cleanup"], {})
         self._cleanup_wakeup = asyncio.Event()
+        self._network_wakeup = asyncio.Event()
         self._locks = {}
         self._process_locks = {}
         self._history_syncing = False
@@ -751,6 +773,47 @@ class Monitor:
             f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
         )
 
+    async def _watch_internet(self):
+        while not _stop_event.is_set():
+            await _internet_event.wait()
+            _internet_event.clear()
+            try:
+                from java import jclass
+                jclass("ua.nashesvitlo.monitor.MonitorService").logDiagnostic(
+                    f"PYTHON WATCHER: отримано сигнал, internet_available={_internet_available}"
+                )
+            except Exception:
+                pass
+            self._network_wakeup.set()
+
+            if not _internet_available:
+                self._history_syncing = True
+                _health_error("telegram_connection", True)
+                _status("Інтернет втрачено. Перериваю з'єднання Telegram...")
+                await asyncio.gather(
+                    self.user.disconnect(),
+                    self.bot.disconnect(),
+                    return_exceptions=True
+                )
+            else:
+                _status("Інтернет відновлено. Перепідключення до Telegram...")
+
+    async def _wait_for_network_or_stop(self, timeout):
+        stop_task = asyncio.create_task(_stop_event.wait())
+        network_task = asyncio.create_task(self._network_wakeup.wait())
+        try:
+            await asyncio.wait(
+                (stop_task, network_task),
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in (stop_task, network_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(stop_task, network_task, return_exceptions=True)
+            self._network_wakeup.clear()
+
     async def _poll_sources(self):
         retry_delays = [5, 10, 15, 30]
         retry_index = 0
@@ -758,6 +821,11 @@ class Monitor:
 
         while not _stop_event.is_set():
             try:
+                if not _internet_available:
+                    self._history_syncing = True
+                    await self._wait_for_network_or_stop(3600)
+                    continue
+
                 if not self.user.is_connected():
                     was_disconnected = True
                     self._history_syncing = True
@@ -850,12 +918,7 @@ class Monitor:
                     f"Помилка: {type(exc).__name__}: {exc!r}. "
                     f"Наступна спроба через {retry_delay} с."
                 )
-                try:
-                    await asyncio.wait_for(
-                        _stop_event.wait(), timeout=retry_delay
-                    )
-                except asyncio.TimeoutError:
-                    pass
+                await self._wait_for_network_or_stop(retry_delay)
 
     async def _refresh_timeline_images(self):
         async with self._timeline_refresh_lock:
@@ -1605,10 +1668,14 @@ class Monitor:
         _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
 
     async def run(self):
-        global _stop_event, _active_loop, _active_monitor
+        global _stop_event, _active_loop, _active_monitor, _internet_event
         _stop_event = asyncio.Event()
+        _internet_event = asyncio.Event()
         _active_loop = asyncio.get_running_loop()
         _active_monitor = self
+        watcher_task = asyncio.create_task(self._watch_internet())
+        if not _internet_available:
+            _internet_event.set()
         self.cleanup_startup_cutoff = (
             datetime.now(timezone.utc) - timedelta(hours=24)
         )
@@ -1622,6 +1689,9 @@ class Monitor:
 
         try:
             while not _stop_event.is_set():
+                if not _internet_available:
+                    await self._wait_for_network_or_stop(3600)
+                    continue
                 try:
                     await self._initialize_monitor()
                     break
@@ -1652,10 +1722,7 @@ class Monitor:
                     f"Повторна ініціалізація через {delay} с."
                 )
 
-                try:
-                    await asyncio.wait_for(_stop_event.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
+                await self._wait_for_network_or_stop(delay)
 
             if _stop_event.is_set():
                 return
@@ -1664,7 +1731,7 @@ class Monitor:
             pin_task = asyncio.create_task(self._pin_daily_message())
             timeline_task = asyncio.create_task(self._update_timeline_images())
             cleanup_task = asyncio.create_task(self._cleanup_target_scheduler())
-            tasks = (poll_task, pin_task, timeline_task, cleanup_task)
+            tasks = (poll_task, pin_task, timeline_task, cleanup_task, watcher_task)
             _status("Моніторинг працює")
 
             while not _stop_event.is_set():
@@ -1692,7 +1759,9 @@ class Monitor:
                 _stop_event.set()
 
             tasks = [
-                task for task in (poll_task, pin_task, timeline_task, cleanup_task)
+                task for task in (
+                    poll_task, pin_task, timeline_task, cleanup_task, watcher_task
+                )
                 if task is not None
             ]
             for task in tasks:
@@ -1713,6 +1782,7 @@ class Monitor:
             _active_loop = None
             _active_monitor = None
             _stop_event = None
+            _internet_event = None
 
     async def stop(self):
         if _stop_event:

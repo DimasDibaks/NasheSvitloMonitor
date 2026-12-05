@@ -40,6 +40,17 @@ class MonitorService : Service() {
         }
 
         @JvmStatic
+        fun logDiagnostic(message: String) {
+            val timestamp = java.text.SimpleDateFormat(
+                "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
+            ).format(java.util.Date())
+            synchronized(diagnosticEntries) {
+                diagnosticEntries.addLast("$timestamp | $message")
+            }
+            Log.i(TAG, message)
+        }
+
+        @JvmStatic
         fun setHealthError(subsystem: String, active: Boolean) {
             if (active) healthErrors.add(subsystem) else healthErrors.remove(subsystem)
             Handler(Looper.getMainLooper()).post {
@@ -120,6 +131,7 @@ class MonitorService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: android.net.Network) {
+            logDiagnostic("NETWORK CALLBACK: onLost")
             Handler(Looper.getMainLooper()).post {
                 refreshInternetStatus()
             }
@@ -133,6 +145,7 @@ class MonitorService : Service() {
             if (network == manager?.activeNetwork) {
                 val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                logDiagnostic("NETWORK CALLBACK: capabilitiesChanged validated=$validated")
                 refreshInternetStatus(validated)
             }
         }
@@ -177,7 +190,17 @@ class MonitorService : Service() {
         internetLost = lost
         val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
         lastStatus = status
-        Log.i(TAG, "Стан інтернету змінився: $status")
+        logDiagnostic("ANDROID NETWORK STATE: $status")
+        Thread({
+            try {
+                TelegramRuntime.updateInternetStatus(!lost)
+            } catch (e: Exception) {
+                Log.w(TAG, "Не вдалося передати стан інтернету в Python", e)
+            }
+        }, "NasheSvitloNetwork").apply {
+            isDaemon = true
+            start()
+        }
         Handler(Looper.getMainLooper()).post {
             updateNotification(status)
             MainActivity.updateMonitorStatus(status)

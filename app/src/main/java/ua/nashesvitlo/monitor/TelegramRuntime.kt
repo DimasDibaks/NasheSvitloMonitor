@@ -5,6 +5,8 @@ import com.chaquo.python.PyObject
 
 /** Small Kotlin bridge to the embedded Telethon runtime. */
 object TelegramRuntime {
+    @Volatile private var internetAvailable = true
+
     private fun module() = Python.getInstance().getModule("telegram_engine")
 
     fun telethonVersion(): String = module().callAttr("telethon_version").toString()
@@ -24,6 +26,22 @@ object TelegramRuntime {
         return result
     }
 
+    fun updateInternetStatus(available: Boolean) {
+        internetAvailable = available
+        try {
+            MonitorService.logDiagnostic("KOTLIN BRIDGE: internetAvailable=$available")
+            if (!Python.isStarted()) {
+                MonitorService.logDiagnostic("KOTLIN BRIDGE: Python ще не запущено")
+                return
+            }
+            module().callAttr("update_internet_status", available)
+            MonitorService.logDiagnostic("KOTLIN BRIDGE: сигнал передано в Python")
+        } catch (e: Exception) {
+            MonitorService.logDiagnostic("KOTLIN BRIDGE ERROR: ${e.message}")
+            throw e
+        }
+    }
+
     /** Blocking call: always execute from a dedicated service thread. */
     fun startMonitor(
         apiId: Long,
@@ -36,6 +54,8 @@ object TelegramRuntime {
         backupDelaySeconds: Long,
         groups: List<String>
     ) {
+        MonitorService.logDiagnostic("KOTLIN START: початковий стан інтернету=$internetAvailable")
+        module().callAttr("update_internet_status", internetAvailable)
         module().callAttr(
             "start_monitor", apiId, apiHash, botToken, phone,
             pythonList(sources), target, role, backupDelaySeconds, pythonList(groups)
