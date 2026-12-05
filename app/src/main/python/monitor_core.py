@@ -694,6 +694,7 @@ class Monitor:
             for value in (
                 item.get("text_id", item.get("id")),
                 item.get("photo_id"),
+                *(item.get("pin_service_message_ids") or []),
             ):
                 try:
                     if value is not None:
@@ -712,6 +713,7 @@ class Monitor:
             for value in (
                 item.get("text_id", item.get("id")),
                 item.get("photo_id"),
+                *(item.get("pin_service_message_ids") or []),
             ):
                 try:
                     if value is not None and int(value) > 0:
@@ -1288,13 +1290,23 @@ class Monitor:
             messages.append(message)
         messages.reverse()
         photos_by_reply = {}
+        pin_services_by_reply = {}
         for candidate in messages:
-            if not getattr(candidate, "photo", None):
-                continue
             reply = getattr(candidate, "reply_to", None)
             reply_id = getattr(reply, "reply_to_msg_id", None)
-            if reply_id is not None:
+
+            if getattr(candidate, "photo", None) and reply_id is not None:
                 photos_by_reply[int(reply_id)] = int(candidate.id)
+
+            action = getattr(candidate, "action", None)
+            if (
+                action is not None
+                and type(action).__name__ == "MessageActionPin"
+                and reply_id is not None
+            ):
+                pin_services_by_reply.setdefault(
+                    int(reply_id), []
+                ).append(int(candidate.id))
 
         records = []
         history_text_ids = set()
@@ -1352,6 +1364,9 @@ class Monitor:
                 "id": text_id,
                 "text_id": text_id,
                 "photo_id": int(photo_id) if photo_id else None,
+                "pin_service_message_ids": pin_services_by_reply.get(
+                    text_id, []
+                ),
                 "date": date_value.strftime("%d.%m.%Y"),
                 "created_at": (
                     message.date.replace(tzinfo=timezone.utc)
@@ -1377,6 +1392,15 @@ class Monitor:
                     )
                     if value is not None
                 })
+                restored["pin_service_message_ids"] = sorted({
+                    int(value)
+                    for value in (
+                        restored.get("pin_service_message_ids") or []
+                    ) + (
+                        saved.get("pin_service_message_ids") or []
+                    )
+                    if value is not None
+                })
                 continue
 
             created_at = saved.get("created_at")
@@ -1395,6 +1419,7 @@ class Monitor:
             if (
                 created >= sync_cutoff
                 or saved.get("orphan_message_ids")
+                or saved.get("pin_service_message_ids")
             ):
                 records.append(saved)
 
@@ -1427,6 +1452,7 @@ class Monitor:
                 for value in (
                     older.get("text_id", older.get("id")),
                     older.get("photo_id"),
+                    *(older.get("pin_service_message_ids") or []),
                     *(older.get("orphan_message_ids") or [])
                 ):
                     try:
@@ -1441,6 +1467,7 @@ class Monitor:
                 for value in (
                     saved.get("text_id", saved.get("id")),
                     saved.get("photo_id"),
+                    *(saved.get("pin_service_message_ids") or []),
                     *(saved.get("orphan_message_ids") or [])
                 ):
                     try:
@@ -1453,7 +1480,8 @@ class Monitor:
                 int(value)
                 for value in (
                     winner.get("text_id", winner.get("id")),
-                    winner.get("photo_id")
+                    winner.get("photo_id"),
+                    *(winner.get("pin_service_message_ids") or [])
                 )
                 if value is not None
             }
@@ -1516,6 +1544,7 @@ class Monitor:
             for value in (
                 item.get("text_id", item.get("id")),
                 item.get("photo_id"),
+                *(item.get("pin_service_message_ids") or []),
             ):
                 try:
                     if value is not None:
@@ -1566,6 +1595,7 @@ class Monitor:
             for value in (
                 item.get("text_id", item.get("id")),
                 item.get("photo_id"),
+                *(item.get("pin_service_message_ids") or []),
             ):
                 try:
                     if value is not None:
