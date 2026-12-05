@@ -12,8 +12,14 @@ import re
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
 from telethon import TelegramClient, events
+
+
+def _cleanup_cutoff():
+    local_midnight = datetime.now().replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return local_midnight.astimezone(timezone.utc)
 
 HOME = Path(os.environ.get("HOME", "."))
 DATA_DIR = HOME / "monitor_data"
@@ -1001,9 +1007,7 @@ class Monitor:
         )
     async def _sync_timeline_history(self, cutoff=None):
         _status("Синхронізація: сканую історію цільового каналу")
-        sync_cutoff = cutoff or (
-            datetime.now(timezone.utc) - timedelta(hours=24)
-        )
+        sync_cutoff = cutoff or _cleanup_cutoff()
         saved_records = {
             int(item.get("text_id", item.get("id", 0))): item
             for item in self.timeline_messages
@@ -1141,9 +1145,9 @@ class Monitor:
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
-        """Delete old target messages individually using the 24-hour cutoff."""
+        """Delete target messages from before the current local day."""
         if cutoff is None:
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+            cutoff = _cleanup_cutoff()
 
         scanned = old_found = deleted = skipped_forbidden = 0
         failed_examples = []
@@ -1185,6 +1189,12 @@ class Monitor:
 
             old_found += 1
             message_id = int(message.id)
+
+            if (
+                self.emergency_active
+                and message_id == int(self.emergency_pin or 0)
+            ):
+                continue
 
             if getattr(message, "pinned", False):
                 await safe_call(
@@ -1257,9 +1267,9 @@ class Monitor:
             "failed_examples": failed_examples,
         }
 
-    async def _cleanup_local_files(self):
+    async def _cleanup_local_files(self, cutoff=None):
         """Keep only files needed by current timeline records."""
-        cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=24)
+        cutoff_dt = cutoff or _cleanup_cutoff()
         cutoff_ts = cutoff_dt.timestamp()
         removed = 0
         freed = 0
@@ -1308,10 +1318,9 @@ class Monitor:
                     stat = path.stat()
                     if path.suffix.lower() == ".png":
                         suffix = path.stem.removeprefix("timeline_")
-                        if suffix.isdigit():
-                            if int(suffix) in referenced_photo_ids:
-                                continue
-                        elif stat.st_mtime >= cutoff_ts:
+                        if suffix.isdigit() and int(suffix) in referenced_photo_ids:
+                            continue
+                        if stat.st_mtime >= cutoff_ts:
                             continue
                     elif stat.st_mtime >= cutoff_ts:
                         continue
@@ -1362,13 +1371,9 @@ class Monitor:
                     try:
                         _status(
                             f"Очищення каналу {reason}: "
-                            "видаляю повідомлення та фото старші за 24 години"
+                            "видаляю дані за попередню добу та старіші"
                         )
-                        cleanup_cutoff = (
-                            self.cleanup_startup_cutoff
-                            if startup_pending
-                            else datetime.now(timezone.utc) - timedelta(hours=24)
-                        )
+                        cleanup_cutoff = _cleanup_cutoff()
                         _status(
                             "Очищення: синхронізую часові мітки шкал із Telegram"
                         )
@@ -1379,7 +1384,7 @@ class Monitor:
                         )
                         deleted = cleanup_result["deleted"]
                         local_removed, local_freed = (
-                            await self._cleanup_local_files()
+                            await self._cleanup_local_files(cleanup_cutoff)
                         )
 
                         if daily_pending:
@@ -1676,9 +1681,7 @@ class Monitor:
         watcher_task = asyncio.create_task(self._watch_internet())
         if not _internet_available:
             _internet_event.set()
-        self.cleanup_startup_cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=24)
-        )
+        self.cleanup_startup_cutoff = _cleanup_cutoff()
         poll_task = None
         pin_task = None
         timeline_task = None

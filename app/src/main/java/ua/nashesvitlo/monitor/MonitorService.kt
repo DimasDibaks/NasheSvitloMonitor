@@ -133,7 +133,7 @@ class MonitorService : Service() {
         override fun onLost(network: android.net.Network) {
             logDiagnostic("NETWORK CALLBACK: onLost")
             Handler(Looper.getMainLooper()).post {
-                refreshInternetStatus()
+                refreshInternetStatus(false)
             }
         }
 
