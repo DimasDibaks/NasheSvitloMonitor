@@ -1289,6 +1289,21 @@ class Monitor:
             # Scan the complete target history before deciding what has expired.
             messages.append(message)
         messages.reverse()
+
+        for candidate in messages[-30:]:
+            action = getattr(candidate, "action", None)
+            reply = getattr(candidate, "reply_to", None)
+            action_name = type(action).__name__ if action is not None else "None"
+            reply_name = type(reply).__name__ if reply is not None else "None"
+            reply_id = getattr(reply, "reply_to_msg_id", None)
+            action_text = str(action)[:180] if action is not None else ""
+            message_text = (getattr(candidate, "message", None) or "")[:100]
+            _status(
+                f"PIN DIAG: id={candidate.id}; action={action_name}; "
+                f"reply={reply_name}; reply_id={reply_id}; "
+                f"action_data={action_text}; text={message_text}"
+            )
+
         photos_by_reply = {}
         pin_services_by_reply = {}
         for candidate in messages:
