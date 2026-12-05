@@ -1118,9 +1118,6 @@ class Monitor:
                             self.bot.start(bot_token=self.bot_token), timeout=30
                         )
 
-                error_file = DATA_DIR / "monitor_error.log"
-                if error_file.exists():
-                    error_file.write_text("", encoding="utf-8")
 
                 if was_disconnected:
                     await self._refresh_entities_and_handlers()
@@ -2442,10 +2439,35 @@ class Monitor:
                         ) as log:
                             log.write(details)
                         raise
+                    except Exception:
+                        details = (
+                            f"\n[{datetime.now().isoformat(timespec='seconds')}] "
+                            f"ПОМИЛКА ФОНОВОЇ ЗАДАЧІ: {task.get_name()}\n"
+                            f"Coroutine: {task.get_coro()!r}\n"
+                            f"{traceback.format_exc()}\n"
+                        )
+                        with (DATA_DIR / "monitor_error.log").open(
+                            "a", encoding="utf-8"
+                        ) as log:
+                            log.write(details)
+                        raise
                     raise RuntimeError(
                         f"Фонова задача {task.get_name()} "
                         f"завершилася несподівано"
                     )
+
+        except asyncio.CancelledError:
+            details = (
+                f"\n[{datetime.now().isoformat(timespec='seconds')}] "
+                f"НЕОЧІКУВАНЕ ЗОВНІШНЄ СКАСУВАННЯ run()\n"
+                f"Coroutine: {asyncio.current_task().get_coro()!r}\n"
+                f"{traceback.format_exc()}\n"
+            )
+            with (DATA_DIR / "monitor_error.log").open(
+                "a", encoding="utf-8"
+            ) as log:
+                log.write(details)
+            raise
 
         finally:
             if _stop_event is not None:
