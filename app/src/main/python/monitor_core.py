@@ -1297,6 +1297,7 @@ class Monitor:
                 photos_by_reply[int(reply_id)] = int(candidate.id)
 
         records = []
+        history_text_ids = set()
         for index, message in enumerate(messages):
             if _stop_event.is_set():
                 return
@@ -1313,6 +1314,7 @@ class Monitor:
                 continue
 
             text_id = int(message.id)
+            history_text_ids.add(text_id)
             saved = saved_records.get(text_id, {})
             photo_id = photos_by_reply.get(text_id)
 
@@ -1395,6 +1397,84 @@ class Monitor:
                 or saved.get("orphan_message_ids")
             ):
                 records.append(saved)
+
+        # Keep only the newest Telegram schedule for each date.
+        actual_by_date = {}
+        saved_only = []
+        for item in records:
+            text_id = int(item.get("text_id", item.get("id", 0)))
+            day_key = item.get("date")
+            if text_id in history_text_ids:
+                actual_by_date.setdefault(day_key, []).append(item)
+            else:
+                saved_only.append(item)
+
+        deduplicated = []
+        for day_key, day_records in actual_by_date.items():
+            winner = max(
+                day_records,
+                key=lambda item: int(item.get("text_id", item.get("id", 0)))
+            )
+            pending_ids = set(
+                int(value)
+                for value in (winner.get("orphan_message_ids") or [])
+                if value is not None
+            )
+
+            for older in day_records:
+                if older is winner:
+                    continue
+                for value in (
+                    older.get("text_id", older.get("id")),
+                    older.get("photo_id"),
+                    *(older.get("orphan_message_ids") or [])
+                ):
+                    try:
+                        if value is not None:
+                            pending_ids.add(int(value))
+                    except (TypeError, ValueError):
+                        pass
+
+            for saved in saved_only:
+                if saved.get("date") != day_key:
+                    continue
+                for value in (
+                    saved.get("text_id", saved.get("id")),
+                    saved.get("photo_id"),
+                    *(saved.get("orphan_message_ids") or [])
+                ):
+                    try:
+                        if value is not None:
+                            pending_ids.add(int(value))
+                    except (TypeError, ValueError):
+                        pass
+
+            winner_ids = {
+                int(value)
+                for value in (
+                    winner.get("text_id", winner.get("id")),
+                    winner.get("photo_id")
+                )
+                if value is not None
+            }
+            winner["orphan_message_ids"] = sorted(
+                pending_ids - winner_ids
+            )
+            deduplicated.append(winner)
+
+            if len(day_records) > 1:
+                _status(
+                    f"Дублікати графіка {day_key}: залишаю найновіший "
+                    f"ID {winner.get('text_id', winner.get('id'))}; "
+                    f"на видалення передано "
+                    f"{len(winner['orphan_message_ids'])} ID"
+                )
+
+        for saved in saved_only:
+            if saved.get("date") not in actual_by_date:
+                deduplicated.append(saved)
+
+        records = deduplicated
 
         has_schedule_messages = any(
             "🇺🇦НАША ГРУПА🔱" in (message.message or "")
@@ -1754,7 +1834,14 @@ class Monitor:
                 except (TypeError, ValueError):
                     pass
 
-            expired_due = any(deadline <= now for deadline in deadlines)
+            orphan_due = any(
+                item.get("orphan_message_ids")
+                for item in self.timeline_messages
+            )
+            expired_due = (
+                any(deadline <= now for deadline in deadlines)
+                or orphan_due
+            )
             retry_due = (
                 expiry_retry_at is not None and now >= expiry_retry_at
             )
@@ -1811,8 +1898,11 @@ class Monitor:
                             _status(f"Не видалено повідомлення: {error}")
 
                         remaining_due = any(
-                            (expiry := _schedule_expiry(item)) is not None
-                            and expiry <= datetime.now()
+                            (
+                                (expiry := _schedule_expiry(item)) is not None
+                                and expiry <= datetime.now()
+                            )
+                            or bool(item.get("orphan_message_ids"))
                             for item in self.timeline_messages
                         )
                         if (
