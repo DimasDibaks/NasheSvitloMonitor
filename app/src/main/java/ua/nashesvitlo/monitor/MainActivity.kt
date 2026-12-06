@@ -59,7 +59,9 @@ class MainActivity : Activity() {
             if (line.contains("===== monitor_error.log =====")) {
                 inMonitorErrorBlock = true
             }
-            val isMonitorErrorLabel = line.trimStart().startsWith("monitor_error")
+            val isMonitorErrorLabel =
+                line.trimStart().startsWith("monitor_error") ||
+                line.contains("файл: monitor_error.log")
             val isEmptyMonitorErrorFile = line.contains("monitor_error.log") &&
                 Regex("""\|\s*0\s*байт""").containsMatchIn(line)
             val color = if (!inMonitorErrorBlock &&
