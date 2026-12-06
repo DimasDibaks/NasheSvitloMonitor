@@ -1256,6 +1256,15 @@ class Monitor:
                             f"date={getattr(edit_result, 'date', None)}, "
                             f"edit_date={getattr(edit_result, 'edit_date', None)}"
                         )
+                        check_message = await self.bot.get_messages(
+                            self.bot_target_entity,
+                            ids=photo_id
+                        )
+                        _status(
+                            f"ПОВТОРНА ПЕРЕВІРКА Telegram: "
+                            f"id={photo_id}, "
+                            f"edit_date={getattr(check_message, 'edit_date', None)}"
+                        )
                         updated += 1
                         _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
                         break
