@@ -1243,9 +1243,16 @@ class Monitor:
 
                 for attempt in range(3):
                     try:
-                        await self.bot.edit_message(
+                        edit_result = await self.bot.edit_message(
                             self.bot_target_entity, photo_id,
                             file=str(image_path)
+                        )
+                        _status(
+                            f"Відповідь Telegram edit_message: "
+                            f"тип={type(edit_result).__name__}, "
+                            f"id={getattr(edit_result, 'id', None)}, "
+                            f"date={getattr(edit_result, 'date', None)}, "
+                            f"edit_date={getattr(edit_result, 'edit_date', None)}"
                         )
                         updated += 1
                         _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
@@ -1274,6 +1281,10 @@ class Monitor:
             f"Оновлення фотографій завершено: "
             f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
         )
+        if failed > 0:
+            raise RuntimeError(
+                f"Не вдалося оновити фотографій шкал: {failed}"
+            )
     async def _sync_timeline_history(self, cutoff=None):
         _status("Синхронізація: сканую історію цільового каналу")
         sync_cutoff = cutoff or _cleanup_cutoff()
