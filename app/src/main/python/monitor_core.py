@@ -464,6 +464,7 @@ class Monitor:
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self.cleanup_state = _load(FILES["cleanup"], {})
         self._cleanup_wakeup = asyncio.Event()
+        self._cleanup_requested = False
         self._network_wakeup = asyncio.Event()
         self._timeline_wakeup = asyncio.Event()
         self._locks = {}
@@ -860,6 +861,7 @@ class Monitor:
                 ]
                 self.timeline_messages.append(record)
                 _save(FILES["timelines"], self.timeline_messages)
+                self._cleanup_requested = True
                 self._cleanup_wakeup.set()
 
             self.last_schedule = {
@@ -1948,7 +1950,10 @@ class Monitor:
                 expiry_retry_at is None or retry_due
             )
 
-            if startup_pending or daily_pending or expiry_pending:
+            if (
+                startup_pending or daily_pending or expiry_pending
+                or self._cleanup_requested
+            ):
                 self._cleanup_wakeup.clear()
                 if (
                     self.bot.is_connected()
@@ -1958,9 +1963,13 @@ class Monitor:
                         reason = "після запуску"
                     elif daily_pending:
                         reason = "за розкладом о 00:00"
-                    else:
+                    elif expiry_pending:
                         reason = "після завершення графіка або строку скасування"
+                    else:
+                        reason = "після надходження нового графіка"
 
+                    requested_cleanup = self._cleanup_requested
+                    self._cleanup_requested = False
                     try:
                         _status(f"Очищення каналу {reason}")
                         cleanup_cutoff = _cleanup_cutoff()
@@ -2024,13 +2033,20 @@ class Monitor:
                             if remaining_due else None
                         )
                     except Exception as exc:
+                        if requested_cleanup:
+                            self._cleanup_requested = True
                         _health_error("cleanup", True)
                         _status(
                             "Очищення відкладено до відновлення з'єднання: "
                             f"{type(exc).__name__}: {exc}"
                         )
                         try:
-                            await self._cleanup_wakeup.wait()
+                            await asyncio.wait_for(
+                                self._cleanup_wakeup.wait(),
+                                timeout=300
+                            )
+                        except asyncio.TimeoutError:
+                            pass
                         except asyncio.CancelledError:
                             raise
                 else:

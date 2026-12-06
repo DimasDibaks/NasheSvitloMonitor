@@ -50,15 +50,20 @@ class MainActivity : Activity() {
         )
 
         var start = 0
+        var inMonitorErrorBlock = false
         while (start < value.length) {
             val end = value.indexOf('\n', start).let {
                 if (it < 0) value.length else it
             }
             val line = value.substring(start, end).lowercase()
+            if (line.contains("===== monitor_error.log =====")) {
+                inMonitorErrorBlock = true
+            }
             val isMonitorErrorLabel = line.trimStart().startsWith("monitor_error")
             val isEmptyMonitorErrorFile = line.contains("monitor_error.log") &&
                 Regex("""\|\s*0\s*байт""").containsMatchIn(line)
-            val color = if (!isMonitorErrorLabel && !isEmptyMonitorErrorFile &&
+            val color = if (!inMonitorErrorBlock &&
+                !isMonitorErrorLabel && !isEmptyMonitorErrorFile &&
                 errorTerms.any { term -> line.contains(term) }) {
                 errorColor
             } else {
