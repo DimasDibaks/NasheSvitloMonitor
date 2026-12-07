@@ -1905,12 +1905,12 @@ class Monitor:
 
     async def _cleanup_target_scheduler(self):
         """Clean on startup, at local midnight, and at schedule expiry."""
-        _status("Планувальник очищення запущено: старт + 00:00 + завершення графіків")
+        _status("Планувальник очищення запущено: старт + 00:05 + завершення графіків")
 
         startup_pending = True
         now = datetime.now()
         next_midnight = now.replace(
-            hour=0, minute=0, second=0, microsecond=0
+            hour=0, minute=5, second=0, microsecond=0
         ) + timedelta(days=1)
         daily_pending = False
         expiry_retry_at = None
@@ -1971,7 +1971,7 @@ class Monitor:
                     if startup_pending:
                         reason = "після запуску"
                     elif daily_pending:
-                        reason = "за розкладом о 00:00"
+                        reason = "за розкладом о 00:05"
                     elif expiry_pending:
                         reason = "після завершення графіка або строку скасування"
                     else:
@@ -2076,13 +2076,13 @@ class Monitor:
                     + ([expiry_retry_at] if expiry_retry_at else [])
                 )
                 delay = max(1.0, (wake_at - datetime.now()).total_seconds())
+                self._cleanup_wakeup.clear()
                 try:
                     await asyncio.wait_for(
                         self._cleanup_wakeup.wait(), timeout=delay
                     )
                 except asyncio.TimeoutError:
                     pass
-                self._cleanup_wakeup.clear()
 
     async def _update_timeline_images(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
@@ -2161,6 +2161,43 @@ class Monitor:
             await self.bot.pin_message(
                 self.bot_target_entity, message_id, notify=False
             )
+
+            # Remove only the Telegram service record for this exact pin.
+            try:
+                await asyncio.sleep(1)
+                pin_service_ids = []
+
+                async for candidate in self.user.iter_messages(
+                    self.target_entity,
+                    min_id=message_id,
+                    limit=20
+                ):
+                    action = getattr(candidate, "action", None)
+                    reply = getattr(candidate, "reply_to", None)
+                    reply_id = getattr(reply, "reply_to_msg_id", None)
+
+                    if (
+                        action is not None
+                        and type(action).__name__ == "MessageActionPinMessage"
+                        and reply_id is not None
+                        and int(reply_id) == message_id
+                    ):
+                        pin_service_ids.append(int(candidate.id))
+
+                if pin_service_ids:
+                    deleted = await self._delete_target_message_ids(
+                        pin_service_ids
+                    )
+                    _status(
+                        f"Службові записи закріплення: "
+                        f"знайдено {len(pin_service_ids)}, "
+                        f"видалено {len(deleted)}"
+                    )
+            except Exception as exc:
+                _status(
+                    f"Не вдалося прибрати службовий запис закріплення: "
+                    f"{type(exc).__name__}: {exc}"
+                )
 
             self.last_pinned = message_id
             _save(FILES["last_pinned"], {"id": message_id})
