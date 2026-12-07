@@ -64,7 +64,15 @@ class MainActivity : Activity() {
                 line.contains("файл: monitor_error.log")
             val isEmptyMonitorErrorFile = line.contains("monitor_error.log") &&
                 Regex("""\|\s*0\s*байт""").containsMatchIn(line)
-            val color = if (!inMonitorErrorBlock &&
+            val isBlueDiagnosticLine =
+                line.trim() == "asyncio.exceptions.cancellederror" ||
+                line.trim() == "traceback (most recent call last):" ||
+                line.trim() == "===== monitor_error.log =====" ||
+                line.trimStart().startsWith("файл: monitor_error.log")
+
+            val color = if (isBlueDiagnosticLine) {
+                normalColor
+            } else if (!inMonitorErrorBlock &&
                 !isMonitorErrorLabel && !isEmptyMonitorErrorFile &&
                 errorTerms.any { term -> line.contains(term) }) {
                 errorColor
