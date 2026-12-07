@@ -603,7 +603,6 @@ class Monitor:
                         _is_emergency_cancel(latest_text)
                         or _parse_intervals(latest_text)
                     ):
-                        _status("Пропуск: попереднє аварійне/екстрене застосування ще не скасоване")
                         sent_ids.append(None)
                         continue
                 # Check immediately before each send to reduce cross-device races.
