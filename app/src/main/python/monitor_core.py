@@ -898,7 +898,19 @@ class Monitor:
         async with lock:
             if self.processed.get(key):
                 return True
-            if _is_emergency_cancel(text):
+            has_schedule = bool(
+                _date_from_text(text)
+                and (
+                    parsed_schedule := _extract_group_schedule(
+                        text, self.groups
+                    )
+                )
+                and any(
+                    _parse_intervals(value)
+                    for value in parsed_schedule.values()
+                )
+            )
+            if _is_emergency_cancel(text) and not has_schedule:
                 if self.emergency_message.get("type") == "cancel":
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
@@ -1002,7 +1014,10 @@ class Monitor:
                 await self._refresh_timeline_images()
             else:
                 normalized = _norm(text)
-                if any(_norm(phrase) in normalized for phrase in EXCLUDE_PHRASES):
+                if (
+                    not has_schedule
+                    and any(_norm(phrase) in normalized for phrase in EXCLUDE_PHRASES)
+                ):
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     return True
@@ -2256,9 +2271,21 @@ class Monitor:
         for entity in self.source_entities:
             async for message in self.user.iter_messages(entity, limit=500):
                 text = getattr(message, "message", "") or ""
-                if _is_emergency_cancel(text):
+                has_schedule = bool(
+                    _date_from_text(text)
+                    and (
+                        parsed_schedule := _extract_group_schedule(
+                            text, self.groups
+                        )
+                    )
+                    and any(
+                        _parse_intervals(value)
+                        for value in parsed_schedule.values()
+                    )
+                )
+                if _is_emergency_cancel(text) and not has_schedule:
                     state = False
-                elif _is_emergency(text):
+                elif _is_emergency(text) and not has_schedule:
                     state = True
                 else:
                     continue
