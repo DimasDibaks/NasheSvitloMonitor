@@ -597,14 +597,8 @@ class Monitor:
                 await asyncio.sleep(self.backup_delay)
             sent_ids = []
             for text in outgoing:
-                if _is_emergency(text) and not _is_emergency_cancel(text):
-                    latest_text = await self._destination_latest_text()
-                    if not (
-                        _is_emergency_cancel(latest_text)
-                        or _parse_intervals(latest_text)
-                    ):
-                        sent_ids.append(None)
-                        continue
+                # Do not block a genuine emergency activation based on
+                # the latest message in the destination channel.
                 # Check immediately before each send to reduce cross-device races.
                 if await self._destination_contains(text):
                     sent_ids.append(None)
