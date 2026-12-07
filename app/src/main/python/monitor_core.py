@@ -657,10 +657,26 @@ class Monitor:
 
             if next_message is not None:
                 try:
-                    await self.bot.edit_message(
+                    edit_result = await self.bot.edit_message(
                         self.bot_target_entity,
                         int(next_message.id),
                         file=str(image_path)
+                    )
+                    _status(
+                        f"Відповідь Telegram edit_message: "
+                        f"тип={type(edit_result).__name__}, "
+                        f"id={getattr(edit_result, 'id', None)}, "
+                        f"date={getattr(edit_result, 'date', None)}, "
+                        f"edit_date={getattr(edit_result, 'edit_date', None)}"
+                    )
+                    check_message = await self.bot.get_messages(
+                        self.bot_target_entity,
+                        ids=int(next_message.id)
+                    )
+                    _status(
+                        f"ПОВТОРНА ПЕРЕВІРКА Telegram: "
+                        f"id={int(next_message.id)}, "
+                        f"edit_date={getattr(check_message, 'edit_date', None)}"
                     )
                 except Exception as exc:
                     if type(exc).__name__ != "MessageNotModifiedError":
