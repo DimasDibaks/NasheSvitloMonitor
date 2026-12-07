@@ -1081,12 +1081,7 @@ class Monitor:
             if not _internet_available:
                 self._history_syncing = True
                 _health_error("telegram_connection", True)
-                _status("Інтернет втрачено. Перериваю з'єднання Telegram...")
-                await asyncio.gather(
-                    self.user.disconnect(),
-                    self.bot.disconnect(),
-                    return_exceptions=True
-                )
+                _status("Інтернет втрачено. Очікую відновлення мережі...")
             else:
                 _status("Інтернет відновлено. Перепідключення до Telegram...")
 
@@ -1189,14 +1184,6 @@ class Monitor:
                 was_disconnected = True
                 self._history_syncing = True
                 _health_error("telegram_connection", True)
-                try:
-                    await self.user.disconnect()
-                except Exception:
-                    pass
-                try:
-                    await self.bot.disconnect()
-                except Exception:
-                    pass
                 details = traceback.format_exc()
                 (DATA_DIR / "monitor_error.log").write_text(
                     details, encoding="utf-8"
@@ -1256,7 +1243,9 @@ class Monitor:
                     f"Діагностика фото {photo_id}: дата={record['date']}, "
                     f"час={datetime.now().strftime('%H:%M:%S')}, "
                     f"розклад={record['schedule']!r}, "
-                    f"PNG={len(image_data)} байт, SHA256={image_hash}"
+                    f"PNG={len(image_data)} байт, SHA256={image_hash}, "
+                    f"старий photo.id={getattr(photo_message.photo, 'id', None)}, "
+                    f"старий document.id={getattr(getattr(photo_message, 'document', None), 'id', None)}"
                 )
 
                 for attempt in range(3):
@@ -1279,7 +1268,9 @@ class Monitor:
                         _status(
                             f"ПОВТОРНА ПЕРЕВІРКА Telegram: "
                             f"id={photo_id}, "
-                            f"edit_date={getattr(check_message, 'edit_date', None)}"
+                            f"edit_date={getattr(check_message, 'edit_date', None)}, "
+                            f"новий photo.id={getattr(getattr(check_message, 'photo', None), 'id', None)}, "
+                            f"новий document.id={getattr(getattr(check_message, 'document', None), 'id', None)}"
                         )
                         updated += 1
                         _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
