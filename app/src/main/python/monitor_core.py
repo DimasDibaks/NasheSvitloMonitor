@@ -1748,6 +1748,25 @@ class Monitor:
         async for message in self.user.iter_messages(
             self.target_entity, reverse=True
         ):
+            message_date = message.date
+            if message_date is None:
+                continue
+            if message_date.tzinfo is None:
+                message_date = message_date.replace(tzinfo=timezone.utc)
+            if message_date >= cutoff:
+                continue
+            if getattr(message, "action", None) is not None:
+                continue
+
+            message_id = int(message.id)
+            if message_id in schedule_ids or message_id in protected_emergency_ids:
+                continue
+            if (
+                self.emergency_active
+                and message_id == int(self.emergency_pin or 0)
+            ):
+                continue
+
             scanned += 1
 
             if len(scanned_examples) < 20:
@@ -1782,25 +1801,6 @@ class Monitor:
                     f"дата={date_text}; тип={kind}; "
                     f"закріплено={'так' if getattr(message, 'pinned', False) else 'ні'}"
                 )
-
-            message_date = message.date
-            if message_date is None:
-                continue
-            if message_date.tzinfo is None:
-                message_date = message_date.replace(tzinfo=timezone.utc)
-            if message_date >= cutoff:
-                continue
-            if getattr(message, "action", None) is not None:
-                continue
-
-            message_id = int(message.id)
-            if message_id in schedule_ids or message_id in protected_emergency_ids:
-                continue
-            if (
-                self.emergency_active
-                and message_id == int(self.emergency_pin or 0)
-            ):
-                continue
 
             old_found += 1
 
