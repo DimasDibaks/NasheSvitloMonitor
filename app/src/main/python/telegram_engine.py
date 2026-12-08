@@ -77,12 +77,10 @@ def monitor_storage_diagnostics():
         "last_group_schedule.json",
     ):
         json_path = data_dir / filename
-        lines.append(f"\n===== ВМІСТ {filename} =====")
-        try:
-            value = json.loads(json_path.read_text(encoding="utf-8"))
-            lines.append(json.dumps(value, ensure_ascii=False, indent=2))
-        except Exception as exc:
-            lines.append(f"Не вдалося прочитати: {exc}")
+        lines.append(
+            f"Вміст {filename}: приховано | "
+            f"файл існує: {'так' if json_path.is_file() else 'ні'}"
+        )
 
     return "\n".join(lines)
 

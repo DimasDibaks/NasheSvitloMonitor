@@ -1577,6 +1577,7 @@ class Monitor:
         today = now.date()
         scanned = old_found = deleted = skipped_forbidden = 0
         failed_examples = []
+        scanned_examples = []
         deleted_ids = set()
 
         schedule_ids = set()
@@ -1748,6 +1749,40 @@ class Monitor:
             self.target_entity, reverse=True
         ):
             scanned += 1
+
+            if len(scanned_examples) < 20:
+                message_date_for_log = getattr(message, "date", None)
+                date_text = (
+                    message_date_for_log.isoformat()
+                    if message_date_for_log is not None
+                    else "немає"
+                )
+                action_for_log = getattr(message, "action", None)
+                has_text = bool(getattr(message, "message", None))
+                has_photo = bool(getattr(message, "photo", None))
+                has_media = bool(getattr(message, "media", None))
+
+                if action_for_log is not None:
+                    kind = f"службове:{type(action_for_log).__name__}"
+                elif has_photo and has_text:
+                    kind = "текст+фото"
+                elif has_photo:
+                    kind = "фото"
+                elif has_media and has_text:
+                    kind = "текст+медіа"
+                elif has_media:
+                    kind = "медіа"
+                elif has_text:
+                    kind = "текст"
+                else:
+                    kind = "інше"
+
+                scanned_examples.append(
+                    f"id={getattr(message, 'id', '?')}; "
+                    f"дата={date_text}; тип={kind}; "
+                    f"закріплено={'так' if getattr(message, 'pinned', False) else 'ні'}"
+                )
+
             message_date = message.date
             if message_date is None:
                 continue
@@ -1826,6 +1861,7 @@ class Monitor:
             "deleted": deleted,
             "skipped_forbidden": skipped_forbidden,
             "failed_examples": failed_examples,
+            "scanned_examples": scanned_examples,
         }
 
     async def _cleanup_local_files(self, cutoff=None):
@@ -1973,6 +2009,9 @@ class Monitor:
                             f"локальних файлів: {local_removed}; "
                             f"звільнено: {local_freed} байт"
                         )
+                        for example in cleanup_result.get("scanned_examples", []):
+                            _status(f"Перевірено Telegram: {example}")
+
                         for error in cleanup_result["failed_examples"]:
                             _status(f"Не видалено повідомлення: {error}")
 
