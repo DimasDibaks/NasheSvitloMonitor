@@ -589,10 +589,18 @@ class Monitor:
                 self.bot_target_entity, caption
             )
             text_message_id = int(text_sent.id)
+            _status(
+                f"TELEGRAM SEND DIAG: kind=timeline_text "
+                f"id={text_sent.id} silent={getattr(text_sent, 'silent', None)}"
+            )
 
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path)
+        )
+        _status(
+            f"TELEGRAM SEND DIAG: kind=timeline_photo "
+            f"id={photo_sent.id} silent={getattr(photo_sent, 'silent', None)}"
         )
         return int(text_message_id), int(photo_sent.id)
 
@@ -611,6 +619,10 @@ class Monitor:
                     sent_ids.append(None)
                     continue
                 sent = await self.bot.send_message(self.bot_target_entity, text)
+                _status(
+                    f"TELEGRAM SEND DIAG: kind=failover "
+                    f"id={sent.id} silent={getattr(sent, 'silent', None)}"
+                )
                 sent_ids.append(sent.id)
             return sent_ids
 
