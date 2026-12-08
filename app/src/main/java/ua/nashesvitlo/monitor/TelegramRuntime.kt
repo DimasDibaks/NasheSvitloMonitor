@@ -29,13 +29,10 @@ object TelegramRuntime {
     fun updateInternetStatus(available: Boolean) {
         internetAvailable = available
         try {
-            MonitorService.logDiagnostic("KOTLIN BRIDGE: internetAvailable=$available")
             if (!Python.isStarted()) {
-                MonitorService.logDiagnostic("KOTLIN BRIDGE: Python ще не запущено")
                 return
             }
             module().callAttr("update_internet_status", available)
-            MonitorService.logDiagnostic("KOTLIN BRIDGE: сигнал передано в Python")
         } catch (e: Exception) {
             MonitorService.logDiagnostic("KOTLIN BRIDGE ERROR: ${e.message}")
             throw e
@@ -54,7 +51,6 @@ object TelegramRuntime {
         backupDelaySeconds: Long,
         groups: List<String>
     ) {
-        MonitorService.logDiagnostic("KOTLIN START: початковий стан інтернету=$internetAvailable")
         module().callAttr("update_internet_status", internetAvailable)
         module().callAttr(
             "start_monitor", apiId, apiHash, botToken, phone,

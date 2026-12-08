@@ -131,7 +131,6 @@ class MonitorService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: android.net.Network) {
-            logDiagnostic("NETWORK CALLBACK: onLost")
             Handler(Looper.getMainLooper()).post {
                 refreshInternetStatus(false)
             }
@@ -145,7 +144,6 @@ class MonitorService : Service() {
             if (network == manager?.activeNetwork) {
                 val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                logDiagnostic("NETWORK CALLBACK: capabilitiesChanged validated=$validated")
                 refreshInternetStatus(validated)
             }
         }

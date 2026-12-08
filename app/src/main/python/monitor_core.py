@@ -35,6 +35,20 @@ EXCLUDE_PHRASES = [
     "немає світла",
     "підгрупа залишається відключеною",
 ]
+EXCLUDE_SOURCE_PHRASES = [
+    "на частині київщини запроваджено екстрені відключення",
+    "на київщині запроваджено екстрені відключення",
+    "на частині київщини запроваджено аварійні відключення",
+    "на київщині запроваджено аварійні відключення",
+    "на частині київщини запроваджено екстрені і аварійні відключення",
+    "на київщині запроваджено екстрені і аварійні відключення",
+    "на частині київщини запроваджено екстрені та аварійні відключення",
+    "на київщині запроваджено екстрені та аварійні відключення",
+    "на частині київщини запроваджено аварійні і екстрені відключення",
+    "на київщині запроваджено аварійні і екстрені відключення",
+    "на частині київщини запроваджено аварійні та екстрені відключення",
+    "на київщині запроваджено аварійні та екстрені відключення",
+]
 WEEKDAYS_UA = ["Понеділок", "Вівторок", "Середа", "Четвер", "П’ятниця", "Субота", "Неділя"]
 
 FILES = {
@@ -63,13 +77,6 @@ _internet_event = None
 def update_internet_status(available):
     global _internet_available
     _internet_available = bool(available)
-    try:
-        from java import jclass
-        jclass("ua.nashesvitlo.monitor.MonitorService").logDiagnostic(
-            f"PYTHON BRIDGE: internet_available={_internet_available}"
-        )
-    except Exception:
-        pass
     loop = _active_loop
     event = _internet_event
     if loop is not None and event is not None and not loop.is_closed():
@@ -650,26 +657,10 @@ class Monitor:
 
             if next_message is not None:
                 try:
-                    edit_result = await self.bot.edit_message(
+                    await self.bot.edit_message(
                         self.bot_target_entity,
                         int(next_message.id),
                         file=str(image_path)
-                    )
-                    _status(
-                        f"Відповідь Telegram edit_message: "
-                        f"тип={type(edit_result).__name__}, "
-                        f"id={getattr(edit_result, 'id', None)}, "
-                        f"date={getattr(edit_result, 'date', None)}, "
-                        f"edit_date={getattr(edit_result, 'edit_date', None)}"
-                    )
-                    check_message = await self.bot.get_messages(
-                        self.bot_target_entity,
-                        ids=int(next_message.id)
-                    )
-                    _status(
-                        f"ПОВТОРНА ПЕРЕВІРКА Telegram: "
-                        f"id={int(next_message.id)}, "
-                        f"edit_date={getattr(check_message, 'edit_date', None)}"
                     )
                 except Exception as exc:
                     if type(exc).__name__ != "MessageNotModifiedError":
@@ -892,6 +883,11 @@ class Monitor:
         async with lock:
             if self.processed.get(key):
                 return True
+            normalized = _norm(text)
+            if any(_norm(phrase) in normalized for phrase in EXCLUDE_SOURCE_PHRASES):
+                self.processed[key] = True
+                _save(FILES["processed"], self.processed)
+                return True
             has_schedule = bool(
                 _date_from_text(text)
                 and (
@@ -1077,13 +1073,6 @@ class Monitor:
         while not _stop_event.is_set():
             await _internet_event.wait()
             _internet_event.clear()
-            try:
-                from java import jclass
-                jclass("ua.nashesvitlo.monitor.MonitorService").logDiagnostic(
-                    f"PYTHON WATCHER: отримано сигнал, internet_available={_internet_available}"
-                )
-            except Exception:
-                pass
             self._network_wakeup.set()
 
             if not _internet_available:
@@ -1245,40 +1234,11 @@ class Monitor:
                     str(record["date"]), record["schedule"],
                     image_path, self.emergency_active
                 )
-                image_data = image_path.read_bytes()
-                image_hash = hashlib.sha256(image_data).hexdigest()[:16]
-                _status(
-                    f"Діагностика фото {photo_id}: дата={record['date']}, "
-                    f"час={datetime.now().strftime('%H:%M:%S')}, "
-                    f"розклад={record['schedule']!r}, "
-                    f"PNG={len(image_data)} байт, SHA256={image_hash}, "
-                    f"старий photo.id={getattr(photo_message.photo, 'id', None)}, "
-                    f"старий document.id={getattr(getattr(photo_message, 'document', None), 'id', None)}"
-                )
-
                 for attempt in range(3):
                     try:
-                        edit_result = await self.bot.edit_message(
+                        await self.bot.edit_message(
                             self.bot_target_entity, photo_id,
                             file=str(image_path)
-                        )
-                        _status(
-                            f"Відповідь Telegram edit_message: "
-                            f"тип={type(edit_result).__name__}, "
-                            f"id={getattr(edit_result, 'id', None)}, "
-                            f"date={getattr(edit_result, 'date', None)}, "
-                            f"edit_date={getattr(edit_result, 'edit_date', None)}"
-                        )
-                        check_message = await self.bot.get_messages(
-                            self.bot_target_entity,
-                            ids=photo_id
-                        )
-                        _status(
-                            f"ПОВТОРНА ПЕРЕВІРКА Telegram: "
-                            f"id={photo_id}, "
-                            f"edit_date={getattr(check_message, 'edit_date', None)}, "
-                            f"новий photo.id={getattr(getattr(check_message, 'photo', None), 'id', None)}, "
-                            f"новий document.id={getattr(getattr(check_message, 'document', None), 'id', None)}"
                         )
                         updated += 1
                         _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
@@ -1312,7 +1272,6 @@ class Monitor:
                 f"Не вдалося оновити фотографій шкал: {failed}"
             )
     async def _sync_timeline_history(self, cutoff=None):
-        _status("Синхронізація: сканую історію цільового каналу")
         sync_cutoff = cutoff or _cleanup_cutoff()
         saved_records = {
             int(item.get("text_id", item.get("id", 0))): item
@@ -1341,20 +1300,6 @@ class Monitor:
                     protected_pin_target_ids.add(int(value))
             except (TypeError, ValueError):
                 pass
-
-        for candidate in messages[-30:]:
-            action = getattr(candidate, "action", None)
-            reply = getattr(candidate, "reply_to", None)
-            action_name = type(action).__name__ if action is not None else "None"
-            reply_name = type(reply).__name__ if reply is not None else "None"
-            reply_id = getattr(reply, "reply_to_msg_id", None)
-            action_text = str(action)[:180] if action is not None else ""
-            message_text = (getattr(candidate, "message", None) or "")[:100]
-            _status(
-                f"PIN DIAG: id={candidate.id}; action={action_name}; "
-                f"reply={reply_name}; reply_id={reply_id}; "
-                f"action_data={action_text}; text={message_text}"
-            )
 
         photos_by_reply = {}
         pin_services_by_reply = {}
@@ -1809,6 +1754,8 @@ class Monitor:
             if message_date.tzinfo is None:
                 message_date = message_date.replace(tzinfo=timezone.utc)
             if message_date >= cutoff:
+                continue
+            if getattr(message, "action", None) is not None:
                 continue
 
             message_id = int(message.id)
@@ -2363,7 +2310,6 @@ class Monitor:
 
         while not _stop_event.is_set():
             try:
-                _status("Діагностика: підключаю Telegram-акаунт")
                 if not self.user.is_connected():
                     await asyncio.wait_for(self.user.connect(), timeout=20)
 
@@ -2373,8 +2319,6 @@ class Monitor:
                         "Спочатку заверши вхід у застосунку."
                     )
 
-                _status("Діагностика: Telegram-акаунт підключено")
-                _status("Діагностика: запускаю Telegram-бота")
                 if not self.bot.is_connected():
                     await asyncio.wait_for(
                         self.bot.start(bot_token=self.bot_token),
@@ -2423,10 +2367,7 @@ class Monitor:
             return
 
         self.bot_id = int((await self.bot.get_me()).id)
-        _status(f'Діагностика: Telegram-бот запущено · ID: {self.bot_id}')
-        _status('Діагностика: оновлюю канали та обробники')
         await self._refresh_entities_and_handlers()
-        _status('Діагностика: цільовий канал і джерела знайдено')
 
         await self._restore_emergency_state()
         if self.emergency_active and self.emergency_pin:
