@@ -428,6 +428,23 @@ def _render_timeline(date_text, schedule, output_path, emergency_active=False):
     label_paint.setColor(jint(Color.parseColor("#202124")))
     label_paint.setTextSize(16.0)
 
+    ZoneId = jclass("java.time.ZoneId")
+    ZonedDateTime = jclass("java.time.ZonedDateTime")
+    kyiv_now = ZonedDateTime.now(ZoneId.of("Europe/Kyiv"))
+    timestamp = f"ОЗ - {kyiv_now.getHour()}:{kyiv_now.getMinute():02d}"
+    timestamp_paint = Paint()
+    timestamp_paint.setAntiAlias(True)
+    timestamp_paint.setColor(jint(Color.parseColor("#202124")))
+    timestamp_paint.setTextSize(20.0)
+    timestamp_paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+    timestamp_width = timestamp_paint.measureText(timestamp)
+    canvas.drawText(
+        timestamp,
+        float(width - 25.0 - timestamp_width),
+        35.0,
+        timestamp_paint
+    )
+
     fill_paint = Paint()
     fill_paint.setAntiAlias(True)
 
@@ -707,13 +724,6 @@ class Monitor:
 
     async def _send_timeline_photo(self, caption, schedule, date_value, text_message_id=None):
         image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
-        _render_timeline(
-            date_value.strftime("%d.%m.%Y"),
-            schedule,
-            image_path,
-            self.emergency_active
-        )
-
         if text_message_id is None:
             greeting_removed = await self._remove_empty_chat_greeting()
             text_sent = await self.bot.send_message(
@@ -727,6 +737,12 @@ class Monitor:
                 f"id={text_sent.id} silent={getattr(text_sent, 'silent', None)}"
             )
 
+        _render_timeline(
+            date_value.strftime("%d.%m.%Y"),
+            schedule,
+            image_path,
+            self.emergency_active
+        )
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path)
@@ -796,14 +812,14 @@ class Monitor:
                     break
 
             image_path = DATA_DIR / f"timeline_{date_value.strftime('%Y%m%d')}.png"
-            _render_timeline(
-                date_value.strftime("%d.%m.%Y"),
-                schedule,
-                image_path,
-                self.emergency_active
-            )
 
             if next_message is not None:
+                _render_timeline(
+                    date_value.strftime("%d.%m.%Y"),
+                    schedule,
+                    image_path,
+                    self.emergency_active
+                )
                 try:
                     await self.bot.edit_message(
                         self.bot_target_entity,
@@ -1420,11 +1436,11 @@ class Monitor:
                     _status(f"Шкалу {text_id}: фото {photo_id} недоступне в Telegram")
                     continue
 
-                _render_timeline(
-                    str(record["date"]), record["schedule"],
-                    image_path, self.emergency_active
-                )
                 for attempt in range(3):
+                    _render_timeline(
+                        str(record["date"]), record["schedule"],
+                        image_path, self.emergency_active
+                    )
                     try:
                         await self.bot.edit_message(
                             self.bot_target_entity, photo_id,
