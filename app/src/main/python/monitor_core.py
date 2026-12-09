@@ -13,6 +13,8 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from telethon import TelegramClient, events
+from telethon.tl.functions.account import GetNotifySettingsRequest
+from telethon.tl.types import InputNotifyPeer
 
 
 def _cleanup_cutoff():
@@ -1236,6 +1238,28 @@ class Monitor:
                     _status(f"TELEGRAM READ DIAG: {details}")
             except Exception as exc:
                 _status(f"TELEGRAM READ DIAG ERROR: {type(exc).__name__}: {exc}")
+
+            try:
+                input_peer = await self.user.get_input_entity(self.target_entity)
+                notify_settings = await self.user(
+                    GetNotifySettingsRequest(
+                        peer=InputNotifyPeer(peer=input_peer)
+                    )
+                )
+                fields = (
+                    "mute_until", "silent", "show_previews", "sound",
+                    "stories_muted", "stories_hide_sender", "stories_sound"
+                )
+                details = " ".join(
+                    f"{name}={getattr(notify_settings, name, None)!r}"
+                    for name in fields
+                )
+                _status(f"TELEGRAM NOTIFY SETTINGS DIAG: {details}")
+            except Exception as exc:
+                _status(
+                    f"TELEGRAM NOTIFY SETTINGS DIAG ERROR: "
+                    f"{type(exc).__name__}: {exc}"
+                )
 
     async def _watch_internet(self):
         while not _stop_event.is_set():
