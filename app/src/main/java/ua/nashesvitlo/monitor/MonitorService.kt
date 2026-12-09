@@ -40,12 +40,22 @@ class MonitorService : Service() {
         }
 
         @JvmStatic
+        fun clearDiagnosticLog() {
+            synchronized(diagnosticEntries) {
+                diagnosticEntries.clear()
+            }
+        }
+
+        @JvmStatic
         fun logDiagnostic(message: String) {
             val timestamp = java.text.SimpleDateFormat(
                 "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
             ).format(java.util.Date())
             synchronized(diagnosticEntries) {
                 diagnosticEntries.addLast("$timestamp | $message")
+                while (diagnosticEntries.size > 100) {
+                    diagnosticEntries.removeFirst()
+                }
             }
             Log.i(TAG, message)
         }
@@ -102,6 +112,9 @@ class MonitorService : Service() {
             ).format(java.util.Date())
             synchronized(diagnosticEntries) {
                 diagnosticEntries.addLast("$timestamp | $message")
+                while (diagnosticEntries.size > 100) {
+                    diagnosticEntries.removeFirst()
+                }
             }
             Log.i(TAG, message)
             Handler(Looper.getMainLooper()).post {

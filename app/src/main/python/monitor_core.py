@@ -64,6 +64,8 @@ FILES = {
     "emergency": DATA_DIR / "emergency_state.json",
     "emergency_message": DATA_DIR / "emergency_message.json",
     "cleanup": DATA_DIR / "cleanup_state.json",
+    "diagnostics_cleanup": DATA_DIR / "diagnostics_cleanup_state.json",
+    "empty_greeting": DATA_DIR / "empty_chat_greeting.json",
 }
 
 _stop_event = None
@@ -127,6 +129,69 @@ def _save(path, value):
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(value, f, ensure_ascii=False, indent=2)
     tmp.replace(path)
+
+
+_ERROR_LOG = DATA_DIR / "monitor_error.log"
+_ERROR_LOG_MAX_BYTES = 3 * 1024 * 1024
+_ERROR_LOG_MAX_AGE = timedelta(days=5)
+
+
+def _write_monitor_error(details, append=False):
+    """Write an error record and retain only the last five days / 3 MiB."""
+    try:
+        now = datetime.now()
+        try:
+            legacy_mtime = datetime.fromtimestamp(_ERROR_LOG.stat().st_mtime)
+        except OSError:
+            legacy_mtime = now
+
+        if append:
+            record = (
+                f"[{now.isoformat(timespec='seconds')}] ПОМИЛКА МОНІТОРИНГУ\\n"
+                + str(details)
+            )
+            with _ERROR_LOG.open("a", encoding="utf-8") as log:
+                log.write(record)
+        else:
+            record = (
+                f"[{now.isoformat(timespec='seconds')}] ПОМИЛКА З'ЄДНАННЯ\n"
+                + str(details)
+            )
+            _ERROR_LOG.write_text(record, encoding="utf-8")
+
+        content = _ERROR_LOG.read_text(encoding="utf-8", errors="replace")
+        chunks = re.split(
+            r"(?m)(?=^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\])",
+            content
+        )
+        retained = []
+        for chunk in chunks:
+            if not chunk.strip():
+                continue
+            match = re.match(
+                r"\s*\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\]",
+                chunk
+            )
+            try:
+                record_time = (
+                    datetime.fromisoformat(match.group(1))
+                    if match else legacy_mtime
+                )
+            except ValueError:
+                record_time = legacy_mtime
+            if now - record_time <= _ERROR_LOG_MAX_AGE:
+                retained.append(chunk)
+
+        result = "".join(retained)
+        encoded = result.encode("utf-8")
+        if len(encoded) > _ERROR_LOG_MAX_BYTES:
+            encoded = encoded[-_ERROR_LOG_MAX_BYTES:]
+            result = encoded.decode("utf-8", errors="ignore")
+        _ERROR_LOG.write_text(result, encoding="utf-8")
+    except Exception:
+        # Logging must never replace or hide the original monitor exception.
+        pass
+
 
 
 def _norm(text):
@@ -470,6 +535,14 @@ class Monitor:
         self.last_schedule_pin = _load(FILES["schedule_pin"], {"id": 0}).get("id", 0)
         self.emergency_pin = _load(FILES["emergency_pin"], {"id": 0}).get("id", 0)
         self.cleanup_state = _load(FILES["cleanup"], {})
+        greeting_state = _load(FILES["empty_greeting"], {"id": 0})
+        try:
+            self.empty_greeting_id = (
+                int(greeting_state.get("id") or 0)
+                if isinstance(greeting_state, dict) else 0
+            )
+        except (TypeError, ValueError):
+            self.empty_greeting_id = 0
         self._cleanup_wakeup = asyncio.Event()
         self._cleanup_requested = False
         self._network_wakeup = asyncio.Event()
@@ -490,6 +563,61 @@ class Monitor:
 
     async def _destination_contains(self, text):
         return await self._destination_find(text) is not None
+
+    async def _remove_empty_chat_greeting(self):
+        greeting = "💜Ку-ку! Чекаємо на новини (насправді, ні 😊 )!💜"
+        message_id = int(self.empty_greeting_id or 0)
+
+        if not message_id:
+            found_id = await self._destination_find(greeting)
+            message_id = int(found_id or 0)
+
+        if not message_id:
+            return True
+
+        deleted = await self._delete_target_message_ids({message_id})
+
+        if message_id not in deleted:
+            found_id = await self._destination_find(greeting)
+            if found_id is not None and int(found_id) != message_id:
+                message_id = int(found_id)
+                deleted = await self._delete_target_message_ids({message_id})
+
+        if message_id in deleted:
+            self.empty_greeting_id = 0
+            _save(FILES["empty_greeting"], {"id": 0})
+            _status("Повідомлення-привітання прибрано перед новою публікацією")
+            return True
+
+        _status("Не вдалося прибрати повідомлення-привітання")
+        return False
+
+    async def _ensure_empty_chat_greeting(self):
+        greeting = "💜Ку-ку! Чекаємо на новини (насправді, ні 😊 )!💜"
+
+        if self.role == 1:
+            await asyncio.sleep(self.backup_delay)
+
+        existing_id = await self._destination_find(greeting)
+
+        async for message in self.user.iter_messages(
+            self.target_entity
+        ):
+            if getattr(message, "action", None) is not None:
+                continue
+            if _norm(getattr(message, "message", "") or "") == _norm(greeting):
+                continue
+            return
+
+        if existing_id is not None:
+            self.empty_greeting_id = int(existing_id)
+            _save(FILES["empty_greeting"], {"id": self.empty_greeting_id})
+            return
+
+        sent = await self.bot.send_message(self.bot_target_entity, greeting)
+        self.empty_greeting_id = int(sent.id)
+        _save(FILES["empty_greeting"], {"id": self.empty_greeting_id})
+        _status(f"Привітання додано до порожнього чату · ID {sent.id}")
 
     async def _destination_latest_text(self):
         async for message in self.user.iter_messages(self.target_entity, limit=10):
@@ -585,9 +713,12 @@ class Monitor:
         )
 
         if text_message_id is None:
+            greeting_removed = await self._remove_empty_chat_greeting()
             text_sent = await self.bot.send_message(
                 self.bot_target_entity, caption
             )
+            if not greeting_removed:
+                await self._remove_empty_chat_greeting()
             text_message_id = int(text_sent.id)
             _status(
                 f"TELEGRAM SEND DIAG: kind=timeline_text "
@@ -618,7 +749,10 @@ class Monitor:
                 if await self._destination_contains(text):
                     sent_ids.append(None)
                     continue
+                greeting_removed = await self._remove_empty_chat_greeting()
                 sent = await self.bot.send_message(self.bot_target_entity, text)
+                if not greeting_removed:
+                    await self._remove_empty_chat_greeting()
                 _status(
                     f"TELEGRAM SEND DIAG: kind=failover "
                     f"id={sent.id} silent={getattr(sent, 'silent', None)}"
@@ -1216,9 +1350,7 @@ class Monitor:
                 self._history_syncing = True
                 _health_error("telegram_connection", True)
                 details = traceback.format_exc()
-                (DATA_DIR / "monitor_error.log").write_text(
-                    details, encoding="utf-8"
-                )
+                _write_monitor_error(details, append=False)
                 retry_delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
                 retry_index = min(retry_index + 1, len(retry_delays) - 1)
                 _status(
@@ -2026,6 +2158,8 @@ class Monitor:
                             await self._cleanup_local_files(cleanup_cutoff)
                         )
 
+                        await self._ensure_empty_chat_greeting()
+
                         if daily_pending:
                             self.cleanup_state["daily_date"] = (
                                 datetime.now().strftime("%Y-%m-%d")
@@ -2459,6 +2593,49 @@ class Monitor:
 
         _status(f"Telegram підключено · джерел: {len(self.source_entities)}")
 
+    async def _monthly_diagnostics_cleanup_scheduler(self):
+        """Clear diagnostic journals monthly, once internet is available."""
+        while not _stop_event.is_set():
+            now = datetime.now()
+            month_key = now.strftime("%Y-%m")
+            due = now.replace(
+                day=1, hour=0, minute=10, second=0, microsecond=0
+            )
+            state = _load(FILES["diagnostics_cleanup"], {})
+            last_month = (
+                state.get("last_completed_month")
+                if isinstance(state, dict) else None
+            )
+
+            if now >= due and last_month != month_key and _internet_available:
+                try:
+                    from java import jclass
+                    jclass(
+                        "ua.nashesvitlo.monitor.MonitorService"
+                    ).clearDiagnosticLog()
+                    _ERROR_LOG.write_text("", encoding="utf-8")
+                    _save(
+                        FILES["diagnostics_cleanup"],
+                        {"last_completed_month": month_key}
+                    )
+                except Exception as exc:
+                    try:
+                        from java import jclass
+                        jclass("android.util.Log").w(
+                            "NasheMonitor",
+                            "Не вдалося очистити діагностику: "
+                            + str(exc)
+                        )
+                    except Exception:
+                        pass
+
+            try:
+                await asyncio.wait_for(_stop_event.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                raise
+
     async def run(self):
         global _stop_event, _active_loop, _active_monitor, _internet_event
         _stop_event = asyncio.Event()
@@ -2466,6 +2643,10 @@ class Monitor:
         _active_loop = asyncio.get_running_loop()
         _active_monitor = self
         watcher_task = asyncio.create_task(self._watch_internet())
+        diagnostics_task = asyncio.create_task(
+            self._monthly_diagnostics_cleanup_scheduler(),
+            name="monthly_diagnostics_cleanup"
+        )
         if not _internet_available:
             _internet_event.set()
         self.cleanup_startup_cutoff = _cleanup_cutoff()
@@ -2521,7 +2702,10 @@ class Monitor:
             pin_task = asyncio.create_task(self._pin_daily_message())
             timeline_task = asyncio.create_task(self._update_timeline_images())
             cleanup_task = asyncio.create_task(self._cleanup_target_scheduler())
-            tasks = (poll_task, pin_task, timeline_task, cleanup_task, watcher_task)
+            tasks = (
+                poll_task, pin_task, timeline_task, cleanup_task,
+                watcher_task, diagnostics_task
+            )
             _status("Моніторинг працює")
 
             while not _stop_event.is_set():
@@ -2548,10 +2732,7 @@ class Monitor:
                             f"Coroutine: {task.get_coro()!r}\n"
                             f"{traceback.format_exc()}\n"
                         )
-                        with (DATA_DIR / "monitor_error.log").open(
-                            "a", encoding="utf-8"
-                        ) as log:
-                            log.write(details)
+                        _write_monitor_error(details, append=True)
                         raise
                     except Exception:
                         details = (
@@ -2560,10 +2741,7 @@ class Monitor:
                             f"Coroutine: {task.get_coro()!r}\n"
                             f"{traceback.format_exc()}\n"
                         )
-                        with (DATA_DIR / "monitor_error.log").open(
-                            "a", encoding="utf-8"
-                        ) as log:
-                            log.write(details)
+                        _write_monitor_error(details, append=True)
                         raise
                     raise RuntimeError(
                         f"Фонова задача {task.get_name()} "
@@ -2577,10 +2755,7 @@ class Monitor:
                 f"Coroutine: {asyncio.current_task().get_coro()!r}\n"
                 f"{traceback.format_exc()}\n"
             )
-            with (DATA_DIR / "monitor_error.log").open(
-                "a", encoding="utf-8"
-            ) as log:
-                log.write(details)
+            _write_monitor_error(details, append=True)
             raise
 
         finally:
@@ -2589,7 +2764,8 @@ class Monitor:
 
             tasks = [
                 task for task in (
-                    poll_task, pin_task, timeline_task, cleanup_task, watcher_task
+                    poll_task, pin_task, timeline_task, cleanup_task,
+                    watcher_task, diagnostics_task
                 )
                 if task is not None
             ]
