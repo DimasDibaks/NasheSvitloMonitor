@@ -389,6 +389,7 @@ def _render_timeline(date_text, schedule, output_path, emergency_active=False):
     FileOutputStream = jclass("java.io.FileOutputStream")
 
     date_value = datetime.strptime(date_text, "%d.%m.%Y").date()
+    now = datetime.now()
     rows = []
     max_duration = 1
 
