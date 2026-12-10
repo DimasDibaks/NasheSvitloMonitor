@@ -1289,6 +1289,8 @@ class Monitor:
 
 
                 if was_disconnected:
+                    await self.user.get_me()
+                    await self.bot.get_me()
                     await self._refresh_entities_and_handlers()
 
                 history_sync_complete = True
@@ -1342,6 +1344,14 @@ class Monitor:
                 _health_error("telegram_connection", True)
                 details = traceback.format_exc()
                 _write_monitor_error(details, append=False)
+                if isinstance(
+                    exc, (ConnectionError, OSError, asyncio.TimeoutError)
+                ):
+                    await asyncio.gather(
+                        self.user.disconnect(),
+                        self.bot.disconnect(),
+                        return_exceptions=True
+                    )
                 retry_delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
                 retry_index = min(retry_index + 1, len(retry_delays) - 1)
                 _status(
@@ -1356,6 +1366,15 @@ class Monitor:
             await self._refresh_timeline_images_locked()
 
     async def _refresh_timeline_images_locked(self):
+        if not _internet_available or not self.bot.is_connected():
+            return
+
+        try:
+            await self.bot.get_me()
+        except (ConnectionError, OSError, asyncio.TimeoutError):
+            await self.bot.disconnect()
+            raise
+
         records = list(self.timeline_messages)
         _status(f"Оновлення фотографій шкал: записів {len(records)}")
         updated = skipped = failed = 0
@@ -2251,11 +2270,12 @@ class Monitor:
             stop_task = asyncio.create_task(_stop_event.wait())
             wake_task = asyncio.create_task(self._timeline_wakeup.wait())
             try:
-                await asyncio.wait(
+                done, _ = await asyncio.wait(
                     (stop_task, wake_task),
                     timeout=timeout,
                     return_when=asyncio.FIRST_COMPLETED
                 )
+                return wake_task in done and not _stop_event.is_set()
             finally:
                 for task in (stop_task, wake_task):
                     if not task.done():
@@ -2268,7 +2288,12 @@ class Monitor:
         async def refresh_with_retry():
             retry_index = 0
             while not _stop_event.is_set():
+                if not _internet_available or not self.bot.is_connected():
+                    await wait_for_timeline_signal(3600)
+                    continue
+
                 try:
+                    self._timeline_wakeup.clear()
                     await self._refresh_timeline_images()
                     return
                 except Exception as exc:
@@ -2312,7 +2337,9 @@ class Monitor:
             delay = max(
                 0.1, next_run - datetime.now().timestamp()
             )
-            await wait_for_timeline_signal(delay)
+            woke_by_reconnect = await wait_for_timeline_signal(delay)
+            if woke_by_reconnect and not _stop_event.is_set():
+                await refresh_with_retry()
 
     def _latest_schedule_message_id(self):
         today = datetime.now().strftime("%d.%m.%Y")
