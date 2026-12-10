@@ -28,59 +28,38 @@ def monitor_error_log():
 
 
 def monitor_storage_diagnostics():
-    """Read-only diagnostics for timeline storage and backups."""
+    """Compact read-only diagnostics for timeline storage."""
     import json
 
     data_dir = HOME / "monitor_data"
-    lines = [
-        f"HOME: {HOME}",
-        f"DATA_DIR: {data_dir}",
-        f"DATA_DIR існує: {data_dir.exists()}",
-    ]
-
-    files = sorted(
-        (item for item in data_dir.iterdir() if item.is_file()),
-        key=lambda item: item.name
-    ) if data_dir.exists() else []
-
-    lines.append(f"Усього файлів у monitor_data: {len(files)}")
-    for path in files[:100]:
-        stat = path.stat()
-        lines.append(f"ФАЙЛ: {path.name} | {stat.st_size} байт")
-
+    files = (
+        [item for item in data_dir.iterdir() if item.is_file()]
+        if data_dir.exists() else []
+    )
     timeline_images = [
-        path for path in files
-        if path.name.lower().startswith("timeline_")
-        and path.suffix.lower() == ".png"
+        item for item in files
+        if item.name.lower().startswith("timeline_")
+        and item.suffix.lower() == ".png"
     ]
-    lines.append(f"Локальних PNG шкал: {len(timeline_images)}")
-    for path in timeline_images:
-        lines.append(f"PNG шкали: {path.name} | {path.stat().st_size} байт")
+
+    lines = [
+        f"DATA_DIR існує: {data_dir.exists()}",
+        f"Усього файлів у monitor_data: {len(files)}",
+        f"Локальних PNG шкал: {len(timeline_images)}",
+    ]
 
     timeline_file = data_dir / "timeline_messages.json"
     try:
         records = json.loads(timeline_file.read_text(encoding="utf-8"))
-        lines.append(f"Записів шкал у timeline_messages.json: {len(records)}")
+        lines.append(f"Записів шкал: {len(records)}")
         for record in records[-15:]:
             lines.append(
                 f"Шкала: дата={record.get('date')} | "
                 f"text_id={record.get('text_id', record.get('id'))} | "
-                f"photo_id={record.get('photo_id')} | "
-                f"розклад={record.get('schedule')}"
+                f"photo_id={record.get('photo_id')}"
             )
     except Exception as exc:
         lines.append(f"Помилка читання timeline_messages.json: {exc}")
-
-    for filename in (
-        "processed_messages.json",
-        "last_original_id.json",
-        "last_group_schedule.json",
-    ):
-        json_path = data_dir / filename
-        lines.append(
-            f"Вміст {filename}: приховано | "
-            f"файл існує: {'так' if json_path.is_file() else 'ні'}"
-        )
 
     return "\n".join(lines)
 

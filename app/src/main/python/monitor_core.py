@@ -389,12 +389,6 @@ def _render_timeline(date_text, schedule, output_path, emergency_active=False):
     FileOutputStream = jclass("java.io.FileOutputStream")
 
     date_value = datetime.strptime(date_text, "%d.%m.%Y").date()
-    now = datetime.now()
-    _status(
-        f"ЧАС PYTHON: {now.isoformat()} | "
-        f"дата шкали={date_text} | "
-        f"поточна хвилина={now.hour * 60 + now.minute}"
-    )
     rows = []
     max_duration = 1
 
@@ -1232,50 +1226,6 @@ class Monitor:
         _status(
             f"Канали та обробники оновлено · джерел: {len(self.source_entities)}"
         )
-
-        if not getattr(self, "_readonly_telegram_diag_done", False):
-            self._readonly_telegram_diag_done = True
-            try:
-                diagnostic_messages = await self.bot.get_messages(
-                    self.bot_target_entity, ids=[720, 722]
-                )
-                for message in diagnostic_messages:
-                    if message is None:
-                        _status("TELEGRAM READ DIAG: message not found")
-                        continue
-                    fields = (
-                        "id", "from_id", "sender_id", "peer_id", "chat_id",
-                        "silent", "post", "mentioned", "out", "via_bot_id"
-                    )
-                    details = " ".join(
-                        f"{name}={getattr(message, name, None)!r}"
-                        for name in fields
-                    )
-                    _status(f"TELEGRAM READ DIAG: {details}")
-            except Exception as exc:
-                _status(f"TELEGRAM READ DIAG ERROR: {type(exc).__name__}: {exc}")
-
-            try:
-                input_peer = await self.user.get_input_entity(self.target_entity)
-                notify_settings = await self.user(
-                    GetNotifySettingsRequest(
-                        peer=InputNotifyPeer(peer=input_peer)
-                    )
-                )
-                fields = (
-                    "mute_until", "silent", "show_previews", "sound",
-                    "stories_muted", "stories_hide_sender", "stories_sound"
-                )
-                details = " ".join(
-                    f"{name}={getattr(notify_settings, name, None)!r}"
-                    for name in fields
-                )
-                _status(f"TELEGRAM NOTIFY SETTINGS DIAG: {details}")
-            except Exception as exc:
-                _status(
-                    f"TELEGRAM NOTIFY SETTINGS DIAG ERROR: "
-                    f"{type(exc).__name__}: {exc}"
-                )
 
     async def _watch_internet(self):
         while not _stop_event.is_set():
