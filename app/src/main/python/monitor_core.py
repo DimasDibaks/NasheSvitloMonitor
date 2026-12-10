@@ -2265,12 +2265,12 @@ class Monitor:
                 )
                 self._timeline_wakeup.clear()
 
-        while not _stop_event.is_set():
+        async def refresh_with_retry():
             retry_index = 0
             while not _stop_event.is_set():
                 try:
                     await self._refresh_timeline_images()
-                    break
+                    return
                 except Exception as exc:
                     _health_error("photos", True)
                     retry_delay = retry_delays[
@@ -2286,11 +2286,33 @@ class Monitor:
                     )
                     await wait_for_timeline_signal(retry_delay)
 
-            if not _stop_event.is_set():
-                now = datetime.now().timestamp()
-                delay = (-now) % 1800
-                if delay:
-                    await wait_for_timeline_signal(delay)
+        # Наступний запуск завжди прив'язаний до межі 00 або 30 хвилин.
+        next_run = (
+            int(datetime.now().timestamp() // 1800) + 1
+        ) * 1800
+
+        # Зберігаємо негайне оновлення після запуску моніторингу.
+        await refresh_with_retry()
+
+        # Кожна пропущена часова межа додає окремий запит у FIFO-чергу.
+        pending_runs = 0
+
+        while not _stop_event.is_set():
+            now = datetime.now().timestamp()
+
+            while next_run <= now:
+                pending_runs += 1
+                next_run += 1800
+
+            if pending_runs:
+                pending_runs -= 1
+                await refresh_with_retry()
+                continue
+
+            delay = max(
+                0.1, next_run - datetime.now().timestamp()
+            )
+            await wait_for_timeline_signal(delay)
 
     def _latest_schedule_message_id(self):
         today = datetime.now().strftime("%d.%m.%Y")
