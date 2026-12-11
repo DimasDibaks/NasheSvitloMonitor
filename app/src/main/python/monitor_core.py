@@ -2395,9 +2395,12 @@ class Monitor:
     async def _pin_message(self, message_id):
         message_id = int(message_id)
         async with self._pin_lock:
-            await self.bot.unpin_message(self.bot_target_entity)
+            await self.bot.unpin_message(self.bot_target_entity, notify=False)
             await self.bot.pin_message(
                 self.bot_target_entity, message_id, notify=False
+            )
+            _status(
+                f"PIN API: message_id={message_id} notify=False (silent)"
             )
 
             # Remove only the Telegram service record for this exact pin.
@@ -2450,11 +2453,23 @@ class Monitor:
                 today = datetime.now().strftime("%d.%m.%Y")
                 message_id = self.daily_messages.get(today)
 
+                current_pinned = int(self.last_pinned or 0)
                 if (
                     not self.emergency_active
                     and message_id
-                    and int(message_id) != int(self.last_pinned or 0)
+                    and int(message_id) != current_pinned
                 ):
+                    reason = (
+                        "last_pinned=0"
+                        if not current_pinned
+                        else "message_id_changed"
+                    )
+                    _status(
+                        f"PIN CHECK: date={today} "
+                        f"message_id={int(message_id)} "
+                        f"last_pinned={current_pinned} "
+                        f"reason={reason} action=REPIN"
+                    )
                     await self._pin_message(message_id)
                     retry_index = 0
                     delay = 20
