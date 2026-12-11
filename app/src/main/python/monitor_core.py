@@ -196,6 +196,49 @@ def _write_monitor_error(details, append=False):
 
 
 
+
+def _prune_monitor_error_log():
+    """Remove diagnostic records older than five days and enforce the size cap."""
+    now = datetime.now()
+    try:
+        legacy_mtime = datetime.fromtimestamp(_ERROR_LOG.stat().st_mtime)
+    except OSError:
+        legacy_mtime = now
+
+    if not _ERROR_LOG.exists():
+        return
+
+    content = _ERROR_LOG.read_text(encoding="utf-8", errors="replace")
+    chunks = re.split(
+        r"(?m)(?=^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\])",
+        content
+    )
+    retained = []
+    for chunk in chunks:
+        if not chunk.strip():
+            continue
+        match = re.match(
+            r"\s*\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\]",
+            chunk
+        )
+        try:
+            record_time = (
+                datetime.fromisoformat(match.group(1))
+                if match else legacy_mtime
+            )
+        except ValueError:
+            record_time = legacy_mtime
+        if now - record_time <= _ERROR_LOG_MAX_AGE:
+            retained.append(chunk)
+
+    result = "".join(retained)
+    encoded = result.encode("utf-8")
+    if len(encoded) > _ERROR_LOG_MAX_BYTES:
+        encoded = encoded[-_ERROR_LOG_MAX_BYTES:]
+        result = encoded.decode("utf-8", errors="ignore")
+    _ERROR_LOG.write_text(result, encoding="utf-8")
+
+
 def _norm(text):
     text = (text or "").replace("\u00a0", " ").replace("ё", "е").replace("Ё", "Е")
     return re.sub(r"\s+", " ", text).strip().casefold()
@@ -727,10 +770,6 @@ class Monitor:
             if not greeting_removed:
                 await self._remove_empty_chat_greeting()
             text_message_id = int(text_sent.id)
-            _status(
-                f"TELEGRAM SEND DIAG: kind=timeline_text "
-                f"id={text_sent.id} silent={getattr(text_sent, 'silent', None)}"
-            )
 
         _render_timeline(
             date_value.strftime("%d.%m.%Y"),
@@ -741,10 +780,6 @@ class Monitor:
         photo_sent = await self.bot.send_file(
             self.bot_target_entity,
             str(image_path)
-        )
-        _status(
-            f"TELEGRAM SEND DIAG: kind=timeline_photo "
-            f"id={photo_sent.id} silent={getattr(photo_sent, 'silent', None)}"
         )
         return int(text_message_id), int(photo_sent.id)
 
@@ -1123,7 +1158,6 @@ class Monitor:
                 }
                 _save(FILES["emergency_message"], self.emergency_message)
                 self._cleanup_wakeup.set()
-                await self._refresh_timeline_images()
             elif _is_emergency(text):
                 if self.emergency_message.get("type") == "activation":
                     self.processed[key] = True
@@ -1160,7 +1194,6 @@ class Monitor:
                 }
                 _save(FILES["emergency_message"], self.emergency_message)
                 self._cleanup_wakeup.set()
-                await self._refresh_timeline_images()
             else:
                 normalized = _norm(text)
                 if (
@@ -2319,26 +2352,22 @@ class Monitor:
         # Зберігаємо негайне оновлення після запуску моніторингу.
         await refresh_with_retry()
 
-        # Кожна пропущена часова межа додає окремий запит у FIFO-чергу.
-        pending_runs = 0
-
         while not _stop_event.is_set():
-            now = datetime.now().timestamp()
-
-            while next_run <= now:
-                pending_runs += 1
-                next_run += 1800
-
-            if pending_runs:
-                pending_runs -= 1
-                await refresh_with_retry()
-                continue
-
             delay = max(
                 0.1, next_run - datetime.now().timestamp()
             )
             woke_by_reconnect = await wait_for_timeline_signal(delay)
-            if woke_by_reconnect and not _stop_event.is_set():
+            if _stop_event.is_set():
+                break
+
+            if woke_by_reconnect:
+                await refresh_with_retry()
+                continue
+
+            now = datetime.now().timestamp()
+            if now >= next_run:
+                while next_run <= now:
+                    next_run += 1800
                 await refresh_with_retry()
 
     def _latest_schedule_message_id(self):
@@ -2646,6 +2675,33 @@ class Monitor:
                 state.get("last_completed_month")
                 if isinstance(state, dict) else None
             )
+            today_key = now.strftime("%Y-%m-%d")
+            last_day = (
+                state.get("last_error_log_cleanup_date")
+                if isinstance(state, dict) else None
+            )
+            daily_due = now.replace(
+                hour=0, minute=10, second=0, microsecond=0
+            )
+
+            if now >= daily_due and last_day != today_key:
+                try:
+                    _prune_monitor_error_log()
+                    latest_state = _load(FILES["diagnostics_cleanup"], {})
+                    if not isinstance(latest_state, dict):
+                        latest_state = {}
+                    latest_state["last_error_log_cleanup_date"] = today_key
+                    _save(FILES["diagnostics_cleanup"], latest_state)
+                except Exception as exc:
+                    try:
+                        from java import jclass
+                        jclass("android.util.Log").w(
+                            "NasheMonitor",
+                            "Не вдалося щодня очистити журнал помилок: "
+                            + str(exc)
+                        )
+                    except Exception:
+                        pass
 
             if now >= due and last_month != month_key and _internet_available:
                 try:
@@ -2654,10 +2710,11 @@ class Monitor:
                         "ua.nashesvitlo.monitor.MonitorService"
                     ).clearDiagnosticLog()
                     _ERROR_LOG.write_text("", encoding="utf-8")
-                    _save(
-                        FILES["diagnostics_cleanup"],
-                        {"last_completed_month": month_key}
-                    )
+                    latest_state = _load(FILES["diagnostics_cleanup"], {})
+                    if not isinstance(latest_state, dict):
+                        latest_state = {}
+                    latest_state["last_completed_month"] = month_key
+                    _save(FILES["diagnostics_cleanup"], latest_state)
                 except Exception as exc:
                     try:
                         from java import jclass
