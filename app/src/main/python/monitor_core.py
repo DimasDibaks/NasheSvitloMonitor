@@ -1819,6 +1819,25 @@ class Monitor:
                     pass
 
             if orphan_ids:
+                for orphan_id in sorted(orphan_ids):
+                    try:
+                        orphan_message = await self.user.get_messages(
+                            self.target_entity, ids=orphan_id
+                        )
+                        _status(
+                            f"ORPHAN DELETE DIAG: date={item.get('date')} "
+                            f"orphan_id={orphan_id} "
+                            f"last_pinned={int(self.last_pinned or 0)} "
+                            f"exists={orphan_message is not None} "
+                            f"pinned={getattr(orphan_message, 'pinned', None)}"
+                        )
+                    except Exception as exc:
+                        _status(
+                            f"ORPHAN DELETE DIAG ERROR: "
+                            f"orphan_id={orphan_id} "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+
                 orphan_deleted = await self._delete_target_message_ids(
                     orphan_ids
                 )
