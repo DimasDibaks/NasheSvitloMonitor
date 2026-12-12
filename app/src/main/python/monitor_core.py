@@ -1002,6 +1002,7 @@ class Monitor:
 
             weekday = WEEKDAYS_UA[date_value.weekday()]
             short_lines = [
+                f"👻КАНАЛ👽 {chat_name} (Вибірка)",
                 "🇺🇦НАША ГРУПА🔱",
                 f"{weekday}, {date_value.strftime('%d.%m.%Y')}",
             ]
@@ -2424,6 +2425,12 @@ class Monitor:
                         and int(reply_id) == message_id
                     ):
                         pin_service_ids.append(int(candidate.id))
+                        _status(
+                            f"PIN SERVICE DIAG: service_id={candidate.id} "
+                            f"pinned_id={message_id} "
+                            f"action={type(action).__name__} "
+                            f"silent={getattr(candidate, 'silent', None)}"
+                        )
 
                 if pin_service_ids:
                     deleted = await self._delete_target_message_ids(
