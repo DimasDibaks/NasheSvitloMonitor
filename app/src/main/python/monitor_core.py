@@ -1001,8 +1001,14 @@ class Monitor:
                 return True
 
             weekday = WEEKDAYS_UA[date_value.weekday()]
+            marker = (
+                "ВО"
+                if re.search(r"\bоновлений\b", text, re.IGNORECASE)
+                else "В"
+            )
             short_lines = [
-                f"👻КАНАЛ👽 {chat_name} (Вибірка)",
+                f"👻КАНАЛ👽 {chat_name} ({marker})",
+                "",
                 "🇺🇦НАША ГРУПА🔱",
                 f"{weekday}, {date_value.strftime('%d.%m.%Y')}",
             ]
@@ -1410,7 +1416,6 @@ class Monitor:
             raise
 
         records = list(self.timeline_messages)
-        _status(f"Оновлення фотографій шкал: записів {len(records)}")
         updated = skipped = failed = 0
 
         for record in records:
@@ -1451,7 +1456,6 @@ class Monitor:
                             file=str(image_path)
                         )
                         updated += 1
-                        _status(f"Шкалу {text_id}: фото {photo_id} оновлено")
                         break
                     except Exception as exc:
                         name = type(exc).__name__
@@ -1473,10 +1477,6 @@ class Monitor:
                 continue
 
         _health_error("photos", failed > 0)
-        _status(
-            f"Оновлення фотографій завершено: "
-            f"оновлено {updated}, пропущено {skipped}, помилок {failed}"
-        )
         if failed > 0:
             raise RuntimeError(
                 f"Не вдалося оновити фотографій шкал: {failed}"
@@ -1772,10 +1772,6 @@ class Monitor:
         )
         self.timeline_messages = records
         _save(FILES["timelines"], self.timeline_messages)
-        _status(
-            f"Синхронізація історії завершена: "
-            f"знайдено розкладів {len(records)}"
-        )
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
@@ -2209,9 +2205,6 @@ class Monitor:
                     try:
                         _status(f"Очищення каналу {reason}")
                         cleanup_cutoff = _cleanup_cutoff()
-                        _status(
-                            "Очищення: синхронізую часові мітки шкал із Telegram"
-                        )
                         await self._sync_timeline_history(cleanup_cutoff)
 
                         cleanup_result = await self._cleanup_old_target_messages(
@@ -2232,14 +2225,20 @@ class Monitor:
                         startup_pending = False
                         daily_pending = False
                         _health_error("cleanup", False)
-                        _status(
-                            f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
-                            f"старих знайдено: {cleanup_result['old_found']}; "
-                            f"видалено: {cleanup_result['deleted']}; "
-                            f"невдалих: {cleanup_result['skipped_forbidden']}; "
-                            f"локальних файлів: {local_removed}; "
-                            f"звільнено: {local_freed} байт"
-                        )
+                        if (
+                            cleanup_result["deleted"]
+                            or cleanup_result["skipped_forbidden"]
+                            or local_removed
+                            or cleanup_result["failed_examples"]
+                        ):
+                            _status(
+                                f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
+                                f"старих знайдено: {cleanup_result['old_found']}; "
+                                f"видалено: {cleanup_result['deleted']}; "
+                                f"невдалих: {cleanup_result['skipped_forbidden']}; "
+                                f"локальних файлів: {local_removed}; "
+                                f"звільнено: {local_freed} байт"
+                            )
                         for example in cleanup_result.get("scanned_examples", []):
                             _status(f"Перевірено Telegram: {example}")
 
@@ -2419,9 +2418,6 @@ class Monitor:
             await self.bot.pin_message(
                 self.bot_target_entity, message_id, notify=False
             )
-            _status(
-                f"PIN API: message_id={message_id} notify=False (silent)"
-            )
 
             # Remove only the Telegram service record for this exact pin.
             try:
@@ -2444,21 +2440,10 @@ class Monitor:
                         and int(reply_id) == message_id
                     ):
                         pin_service_ids.append(int(candidate.id))
-                        _status(
-                            f"PIN SERVICE DIAG: service_id={candidate.id} "
-                            f"pinned_id={message_id} "
-                            f"action={type(action).__name__} "
-                            f"silent={getattr(candidate, 'silent', None)}"
-                        )
 
                 if pin_service_ids:
                     deleted = await self._delete_target_message_ids(
                         pin_service_ids
-                    )
-                    _status(
-                        f"Службові записи закріплення: "
-                        f"знайдено {len(pin_service_ids)}, "
-                        f"видалено {len(deleted)}"
                     )
             except Exception as exc:
                 _status(
@@ -2485,18 +2470,27 @@ class Monitor:
                     and message_id
                     and int(message_id) != current_pinned
                 ):
-                    reason = (
-                        "last_pinned=0"
-                        if not current_pinned
-                        else "message_id_changed"
+                    actual_message = await self.user.get_messages(
+                        self.target_entity, ids=int(message_id)
                     )
-                    _status(
-                        f"PIN CHECK: date={today} "
-                        f"message_id={int(message_id)} "
-                        f"last_pinned={current_pinned} "
-                        f"reason={reason} action=REPIN"
-                    )
-                    await self._pin_message(message_id)
+
+                    if (
+                        actual_message is not None
+                        and getattr(actual_message, "pinned", False)
+                    ):
+                        self.last_pinned = int(message_id)
+                        _save(
+                            FILES["last_pinned"],
+                            {"id": int(message_id)}
+                        )
+                    else:
+                        reason = (
+                            "last_pinned=0"
+                            if not current_pinned
+                            else "message_id_changed"
+                        )
+                        await self._pin_message(message_id)
+
                     retry_index = 0
                     delay = 20
                 else:

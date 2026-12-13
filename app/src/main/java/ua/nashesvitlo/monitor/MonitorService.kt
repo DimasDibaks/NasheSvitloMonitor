@@ -201,7 +201,6 @@ class MonitorService : Service() {
         internetLost = lost
         val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
         lastStatus = status
-        logDiagnostic("ANDROID NETWORK STATE: $status")
         Thread({
             try {
                 TelegramRuntime.updateInternetStatus(!lost)
