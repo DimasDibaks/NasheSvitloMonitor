@@ -35,6 +35,7 @@ class MainActivity : Activity() {
 
     @Volatile private var diagnosticRefreshRunning = false
     @Volatile private var diagnosticRefreshPending = false
+    @Volatile private var diagnosticPythonTask: java.util.concurrent.FutureTask<String>? = null
     @Volatile private var latestStatusMessage = "Моніторинг не працює"
 
     private fun colorizedDiagnostics(value: String): SpannableStringBuilder {
@@ -140,17 +141,6 @@ class MainActivity : Activity() {
                 applyPhrases(yellowPhrases, yellowColor)
                 applyPhrases(bluePhrases, normalColor)
 
-                for (pattern in bluePatterns) {
-                    for (match in pattern.findAll(line)) {
-                        result.setSpan(
-                            ForegroundColorSpan(normalColor),
-                            start + match.range.first,
-                            start + match.range.last + 1,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                    }
-                }
-
                 // Крапка відповідає фактичному заголовку стану.
                 if (line.startsWith("●")) {
                     val dotColor = when {
@@ -177,6 +167,19 @@ class MainActivity : Activity() {
                         start + errorLabel, end,
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                     )
+                }
+
+                // Синій текст повторної спроби має перевагу над червоним
+                // фрагментом помилки.
+                for (pattern in bluePatterns) {
+                    for (match in pattern.findAll(line)) {
+                        result.setSpan(
+                            ForegroundColorSpan(normalColor),
+                            start + match.range.first,
+                            start + match.range.last + 1,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
                 }
             }
 
@@ -220,42 +223,75 @@ class MainActivity : Activity() {
             diagnosticRefreshRunning = true
         }
         Thread {
-            while (true) {
-                val message = synchronized(this) {
-                    diagnosticRefreshPending = false
-                    latestStatusMessage
-                }
-                val statusLog = MonitorService.diagnosticLog()
-                    .ifBlank { MonitorService.currentStatus() }
-                val pythonDiagnostics = try {
-                    TelegramRuntime.run {
-                        val module = com.chaquo.python.Python.getInstance()
-                            .getModule("telegram_engine")
-                        val storageLog = try {
-                            module.callAttr("monitor_storage_diagnostics").toString()
-                        } catch (e: Exception) {
-                            "Не вдалося отримати діагностику сховища: ${e.message}"
+            try {
+                while (true) {
+                    val message = synchronized(this) {
+                        diagnosticRefreshPending = false
+                        latestStatusMessage
+                    }
+                    val statusLog = MonitorService.diagnosticLog()
+                        .ifBlank { MonitorService.currentStatus() }
+
+                    var pythonTask = diagnosticPythonTask
+                    if (pythonTask == null) {
+                        pythonTask = java.util.concurrent.FutureTask<String> {
+                            TelegramRuntime.run {
+                                val module = com.chaquo.python.Python.getInstance()
+                                    .getModule("telegram_engine")
+                                val storageLog = try {
+                                    module.callAttr("monitor_storage_diagnostics").toString()
+                                } catch (e: Exception) {
+                                    "Не вдалося отримати діагностику сховища: ${e.message}"
+                                }
+                                "===== STORAGE DIAGNOSTICS =====\n$storageLog" +
+                                    "\n\nMONITOR_ERROR.LOG: вміст приховано"
+                            }
                         }
-                        "===== STORAGE DIAGNOSTICS =====\n$storageLog" +
-                            "\n\nMONITOR_ERROR.LOG: вміст приховано"
+                        diagnosticPythonTask = pythonTask
+                        val taskToRun = pythonTask
+                        Thread({ taskToRun.run() }, "diagnostic-python").apply {
+                            isDaemon = true
+                            start()
+                        }
                     }
-                } catch (e: Exception) {
-                    "Не вдалося отримати діагностику Python: ${e.message}"
-                }
-                runOnUiThread {
-                    if (activeInstance === this@MainActivity && ::status.isInitialized) {
-                        status.text = colorizedDiagnostics(
-                            "●  ${statusHeadline(message)}\n\n$statusLog\n\n$pythonDiagnostics"
-                        )
+
+                    val pythonDiagnostics = try {
+                        pythonTask.get(5, java.util.concurrent.TimeUnit.SECONDS).also {
+                            if (diagnosticPythonTask === pythonTask) {
+                                diagnosticPythonTask = null
+                            }
+                        }
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        "Діагностика Python затримується понад 5 с. Моніторинг не переривався."
+                    } catch (e: Exception) {
+                        if (diagnosticPythonTask === pythonTask) {
+                            diagnosticPythonTask = null
+                        }
+                        "Не вдалося отримати діагностику Python: ${e.message}"
                     }
-                }
-                val repeat = synchronized(this) {
-                    if (diagnosticRefreshPending) true else {
-                        diagnosticRefreshRunning = false
-                        false
+
+                    runOnUiThread {
+                        if (activeInstance === this@MainActivity && ::status.isInitialized) {
+                            status.text = colorizedDiagnostics(
+                                "●  ${statusHeadline(message)}\n\n$statusLog\n\n$pythonDiagnostics"
+                            )
+                        }
                     }
+                    val repeat = synchronized(this) {
+                        if (diagnosticRefreshPending) true else {
+                            diagnosticRefreshRunning = false
+                            false
+                        }
+                    }
+                    if (!repeat) break
                 }
-                if (!repeat) break
+            } catch (e: Exception) {
+                synchronized(this) {
+                    diagnosticRefreshRunning = false
+                }
+                MonitorService.logDiagnostic(
+                    "DIAGNOSTICS REFRESH ERROR: ${e.javaClass.simpleName}: ${e.message}"
+                )
             }
         }.start()
     }
@@ -498,24 +534,36 @@ class MainActivity : Activity() {
         val copyDiagnostics = Button(this).apply {
             text = "СКОПІЮВАТИ ДІАГНОСТИКУ"
             setOnClickListener {
-                val statusLog = MonitorService.diagnosticLog()
-                    .ifBlank { MonitorService.currentStatus() }
-                val storageLog = try {
-                    TelegramRuntime.run {
-                        com.chaquo.python.Python.getInstance()
-                            .getModule("telegram_engine")
-                            .callAttr("monitor_storage_diagnostics")
-                            .toString()
+                isEnabled = false
+                Thread {
+                    val statusLog = MonitorService.diagnosticLog()
+                        .ifBlank { MonitorService.currentStatus() }
+                    val storageLog = try {
+                        TelegramRuntime.run {
+                            com.chaquo.python.Python.getInstance()
+                                .getModule("telegram_engine")
+                                .callAttr("monitor_storage_diagnostics")
+                                .toString()
+                        }
+                    } catch (e: Exception) {
+                        "Не вдалося отримати діагностику сховища: ${e.message}"
                     }
-                } catch (e: Exception) {
-                    "Не вдалося отримати діагностику сховища: ${e.message}"
-                }
-                val diagnostic = statusLog +
-                    "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
-                    "\n\nMONITOR_ERROR.LOG: вміст приховано"
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Діагностика", diagnostic))
-                Toast.makeText(this@MainActivity, "Діагностику скопійовано", Toast.LENGTH_SHORT).show()
+                    val diagnostic = statusLog +
+                        "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
+                        "\n\nMONITOR_ERROR.LOG: вміст приховано"
+                    runOnUiThread {
+                        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText("Діагностика", diagnostic)
+                        )
+                        isEnabled = true
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Діагностику скопійовано",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }.start()
             }
         }
         outlineButton(saveCredentials)
