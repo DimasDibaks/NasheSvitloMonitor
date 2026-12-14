@@ -11,6 +11,8 @@ import android.os.Looper
 import android.util.Log
 import com.chaquo.python.Python
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 class MonitorService : Service() {
     companion object {
@@ -202,15 +204,16 @@ class MonitorService : Service() {
         internetLost = lost
         val status = if (lost) "Інету ліхтар!" else "Моніторинг працює!"
         lastStatus = status
-        Thread({
-            try {
-                TelegramRuntime.updateInternetStatus(!lost)
-            } catch (e: Exception) {
-                Log.w(TAG, "Не вдалося передати стан інтернету в Python", e)
+        try {
+            networkExecutor.execute {
+                try {
+                    TelegramRuntime.updateInternetStatus(!lost)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Не вдалося передати стан інтернету в Python", e)
+                }
             }
-        }, "NasheSvitloNetwork").apply {
-            isDaemon = true
-            start()
+        } catch (_: RejectedExecutionException) {
+            Log.d(TAG, "Передавання стану мережі пропущено: сервіс зупиняється")
         }
         Handler(Looper.getMainLooper()).post {
             updateNotification(status)
@@ -218,6 +221,9 @@ class MonitorService : Service() {
         }
     }
 
+    private val networkExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "NasheSvitloNetwork").apply { isDaemon = true }
+    }
     private val running = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     @Volatile private var monitorThread: Thread? = null
@@ -375,6 +381,7 @@ class MonitorService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
         unregisterNetworkMonitoring()
+        networkExecutor.shutdown()
         stopMonitorAndSelfIfRunning()
         if (instance === this) instance = null
         super.onDestroy()

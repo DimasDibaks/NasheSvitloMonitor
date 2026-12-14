@@ -1306,6 +1306,10 @@ class Monitor:
                 _status("Інтернет відновлено. Перепідключення до Telegram...")
 
     async def _wait_for_network_or_stop(self, timeout):
+        if self._network_wakeup.is_set():
+            self._network_wakeup.clear()
+            return
+
         stop_task = asyncio.create_task(_stop_event.wait())
         network_task = asyncio.create_task(self._network_wakeup.wait())
         try:
@@ -1319,7 +1323,6 @@ class Monitor:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(stop_task, network_task, return_exceptions=True)
-            self._network_wakeup.clear()
 
     async def _poll_sources(self):
         retry_delays = [5, 10, 15, 30]
