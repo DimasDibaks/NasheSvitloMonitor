@@ -538,6 +538,16 @@ class MainActivity : Activity() {
                 Thread {
                     val statusLog = MonitorService.diagnosticLog()
                         .ifBlank { MonitorService.currentStatus() }
+                    val errorLog = try {
+                        TelegramRuntime.run {
+                            com.chaquo.python.Python.getInstance()
+                                .getModule("telegram_engine")
+                                .callAttr("monitor_error_log")
+                                .toString()
+                        }
+                    } catch (e: Exception) {
+                        "Не вдалося отримати monitor_error.log: ${e.message}"
+                    }
                     val storageLog = try {
                         TelegramRuntime.run {
                             com.chaquo.python.Python.getInstance()
@@ -550,7 +560,11 @@ class MainActivity : Activity() {
                     }
                     val diagnostic = statusLog +
                         "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
-                        "\n\nMONITOR_ERROR.LOG: вміст приховано"
+                        if (errorLog.isNotBlank()) {
+                            "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
+                        } else {
+                            "\n\nMONITOR_ERROR.LOG: файл відсутній або порожній"
+                        }
                     runOnUiThread {
                         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(

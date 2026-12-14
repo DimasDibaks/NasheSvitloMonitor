@@ -144,24 +144,30 @@ class MonitorService : Service() {
 
 
     private var networkCallbackRegistered = false
+    private val networkStatusHandler = Handler(Looper.getMainLooper())
+    private val networkStatusRefresh = Runnable {
+        refreshInternetStatus()
+    }
+
+    private fun scheduleNetworkStatusRefresh() {
+        networkStatusHandler.removeCallbacks(networkStatusRefresh)
+        networkStatusHandler.postDelayed(networkStatusRefresh, 500)
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            scheduleNetworkStatusRefresh()
+        }
+
         override fun onLost(network: android.net.Network) {
-            Handler(Looper.getMainLooper()).post {
-                refreshInternetStatus()
-            }
+            scheduleNetworkStatusRefresh()
         }
 
         override fun onCapabilitiesChanged(
             network: android.net.Network,
             capabilities: NetworkCapabilities
         ) {
-            val manager = getSystemService(ConnectivityManager::class.java)
-            if (network == manager?.activeNetwork) {
-                val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                refreshInternetStatus(validated)
-            }
+            scheduleNetworkStatusRefresh()
         }
     }
 
@@ -197,8 +203,8 @@ class MonitorService : Service() {
     }
 
     @Synchronized
-    private fun refreshInternetStatus(validatedInternet: Boolean? = null) {
-        val lost = !(validatedInternet ?: hasValidatedInternet())
+    private fun refreshInternetStatus() {
+        val lost = !hasValidatedInternet()
         if (internetLost == lost) return
 
         internetLost = lost
@@ -380,6 +386,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
+        networkStatusHandler.removeCallbacks(networkStatusRefresh)
         unregisterNetworkMonitoring()
         networkExecutor.shutdown()
         stopMonitorAndSelfIfRunning()
