@@ -52,16 +52,21 @@ class MainActivity : Activity() {
             "проблема з'єднання"
         )
 
-        val yellowStarts = listOf(
-            "інтернет втрачено.",
-            "інтернет або з'єднання з telegram недоступне.",
-            "інтернет або з'єднання з telegram відсутнє.",
-            "з'єднання telegram-бота відсутнє."
-        )
-
         val greenPhrases = listOf(
+            "моніторинг працює!",
             "інтернет відновлено.",
             "з'єднання з telegram відновлено"
+        )
+
+        val yellowPhrases = listOf(
+            "інету ліхтар!",
+            "інтернет втрачено.",
+            "недоступне",
+            "відсутнє"
+        )
+
+        val bluePhrases = listOf(
+            "monitor_error.log: вміст приховано"
         )
 
         val bluePatterns = listOf(
@@ -70,6 +75,8 @@ class MainActivity : Activity() {
             Regex("перепідключення[^.]*\\.{0,3}", RegexOption.IGNORE_CASE),
             Regex("очікування[^.]*\\.{0,3}", RegexOption.IGNORE_CASE)
         )
+        val timestampPattern =
+            Regex("^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2} \\|")
 
         var start = 0
         while (start < value.length) {
@@ -84,14 +91,13 @@ class MainActivity : Activity() {
                 trimmed == "asyncio.exceptions.cancellederror" ||
                 trimmed == "traceback (most recent call last):" ||
                 trimmed == "===== monitor_error.log =====" ||
-                trimmed.startsWith("файл: monitor_error.log")
+                trimmed.startsWith("файл: monitor_error.log") ||
+                bluePhrases.any { lower.contains(it) }
 
-            val yellowStart = yellowStarts.firstOrNull {
-                lower.trimStart().startsWith(it)
-            }
+            val isYellowLine = yellowPhrases.any { lower.contains(it) }
             val baseColor = when {
                 isBlueDiagnosticLine -> normalColor
-                yellowStart != null -> yellowColor
+                isYellowLine -> yellowColor
                 errorTerms.any { lower.contains(it) } -> errorColor
                 else -> normalColor
             }
@@ -102,11 +108,45 @@ class MainActivity : Activity() {
                     start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
 
+                val timestamp = timestampPattern.find(line)
+                if (timestamp != null) {
+                    result.setSpan(
+                        ForegroundColorSpan(normalColor),
+                        start + timestamp.range.first,
+                        start + timestamp.range.last + 1,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+
                 for (phrase in greenPhrases) {
                     var index = lower.indexOf(phrase)
                     while (index >= 0) {
                         result.setSpan(
                             ForegroundColorSpan(greenColor),
+                            start + index, start + index + phrase.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        index = lower.indexOf(phrase, index + phrase.length)
+                    }
+                }
+
+                for (phrase in yellowPhrases) {
+                    var index = lower.indexOf(phrase)
+                    while (index >= 0) {
+                        result.setSpan(
+                            ForegroundColorSpan(yellowColor),
+                            start + index, start + index + phrase.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        index = lower.indexOf(phrase, index + phrase.length)
+                    }
+                }
+
+                for (phrase in bluePhrases) {
+                    var index = lower.indexOf(phrase)
+                    while (index >= 0) {
+                        result.setSpan(
+                            ForegroundColorSpan(normalColor),
                             start + index, start + index + phrase.length,
                             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                         )
@@ -130,12 +170,27 @@ class MainActivity : Activity() {
         return result
     }
 
+    private fun statusHeadline(message: String): String {
+        val lower = message.lowercase()
+        return when {
+            lower.contains("зупинено") || lower.contains("не працює") ->
+                "Моніторинг не працює"
+            lower.contains("інету ліхтар") ||
+                lower.contains("недоступне") ||
+                lower.contains("відсутнє") ||
+                lower.contains("проблема з'єднання") ->
+                "Інету ліхтар!"
+            else -> "Моніторинг працює!"
+        }
+    }
+
     private fun showMonitorStatus(message: String) {
         if (!::status.isInitialized) return
         latestStatusMessage = message
         val log = MonitorService.diagnosticLog()
         status.text = colorizedDiagnostics(
-            "●  $message" + if (log.isBlank()) "" else "\n\n$log"
+            "●  ${statusHeadline(message)}" +
+                if (log.isBlank()) "" else "\n\n$log"
         )
         if (::monitorToggle.isInitialized) updateMonitorToggle()
         refreshFullDiagnostics()
@@ -173,7 +228,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (activeInstance === this@MainActivity && ::status.isInitialized) {
                         status.text = colorizedDiagnostics(
-                            "●  $message\n\n$statusLog\n\n$pythonDiagnostics"
+                            "●  ${statusHeadline(message)}\n\n$statusLog\n\n$pythonDiagnostics"
                         )
                     }
                 }

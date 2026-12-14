@@ -2255,15 +2255,25 @@ class Monitor:
                         startup_pending = False
                         daily_pending = False
                         _health_error("cleanup", False)
-                        _status(
-                            f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
-                            f"старих знайдено: {cleanup_result['old_found']}; "
-                            f"видалено: {cleanup_result['deleted']}; "
-                            f"заборонено/пропущено: {cleanup_result['skipped_forbidden']}; "
-                            f"невдалих прикладів: {len(cleanup_result['failed_examples'])}; "
-                            f"локальних файлів: {local_removed}; "
-                            f"звільнено: {local_freed} байт"
-                        )
+                        cleanup_has_activity = any((
+                            cleanup_result["scanned"],
+                            cleanup_result["old_found"],
+                            cleanup_result["deleted"],
+                            cleanup_result["skipped_forbidden"],
+                            len(cleanup_result["failed_examples"]),
+                            local_removed,
+                            local_freed,
+                        ))
+                        if cleanup_has_activity:
+                            _status(
+                                f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
+                                f"старих знайдено: {cleanup_result['old_found']}; "
+                                f"видалено: {cleanup_result['deleted']}; "
+                                f"заборонено/пропущено: {cleanup_result['skipped_forbidden']}; "
+                                f"невдалих прикладів: {len(cleanup_result['failed_examples'])}; "
+                                f"локальних файлів: {local_removed}; "
+                                f"звільнено: {local_freed} байт"
+                            )
                         for example in cleanup_result.get("scanned_examples", []):
                             _status(f"Перевірено Telegram: {example}")
 

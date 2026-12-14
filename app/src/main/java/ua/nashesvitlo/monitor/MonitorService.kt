@@ -122,7 +122,7 @@ class MonitorService : Service() {
                     when {
                         value.contains("зупинено") -> "Моніторинг не працює"
                         internetLost -> "Інету ліхтар!"
-                        else -> "Моніторинг працює"
+                        else -> "Моніторинг працює!"
                     },
                     !value.contains("зупинено")
                 )
@@ -199,7 +199,7 @@ class MonitorService : Service() {
         if (internetLost == lost) return
 
         internetLost = lost
-        val status = if (lost) "Інету ліхтар!" else "Моніторинг працює"
+        val status = if (lost) "Інету ліхтар!" else "Моніторинг працює!"
         lastStatus = status
         Thread({
             try {
@@ -355,6 +355,7 @@ class MonitorService : Service() {
         )
         return builder.setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Nashe Svitlo Monitor")
+            .setColor(0xFF9C27B0.toInt())
             .setContentText(message)
             .setStyle(Notification.BigTextStyle().bigText(message))
             .setOnlyAlertOnce(true)
