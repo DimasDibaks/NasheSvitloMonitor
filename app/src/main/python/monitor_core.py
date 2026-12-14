@@ -1378,9 +1378,7 @@ class Monitor:
                     ).__aiter__()
                     while True:
                         try:
-                            message = await asyncio.wait_for(
-                                message_iterator.__anext__(), timeout=20
-                            )
+                            message = await message_iterator.__anext__()
                         except StopAsyncIteration:
                             break
 
@@ -1423,14 +1421,6 @@ class Monitor:
                 _health_error("telegram_connection", True)
                 details = traceback.format_exc()
                 _write_monitor_error(details, append=False)
-                if isinstance(
-                    exc, (ConnectionError, OSError, asyncio.TimeoutError)
-                ):
-                    await asyncio.gather(
-                        self.user.disconnect(),
-                        self.bot.disconnect(),
-                        return_exceptions=True
-                    )
                 retry_delay = retry_delays[min(retry_index, len(retry_delays) - 1)]
                 retry_index = min(retry_index + 1, len(retry_delays) - 1)
                 _status(
@@ -1448,11 +1438,7 @@ class Monitor:
         if not _internet_available or not self.bot.is_connected():
             return
 
-        try:
-            await self.bot.get_me()
-        except (ConnectionError, OSError, asyncio.TimeoutError):
-            await self.bot.disconnect()
-            raise
+        await self.bot.get_me()
 
         records = list(self.timeline_messages)
         updated = skipped = failed = checked = 0
