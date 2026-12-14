@@ -1084,8 +1084,14 @@ class Monitor:
         async with lock:
             if self.processed.get(key):
                 return True
+            message_kind = "історичне" if historical else "нове"
+            _status(
+                f"Отримано повідомлення: {chat_name}; ID {message.id}; "
+                f"тип: {message_kind}"
+            )
             normalized = _norm(text)
             if any(_norm(phrase) in normalized for phrase in EXCLUDE_SOURCE_PHRASES):
+                _status(f"Повідомлення {message.id} відфільтровано: заборонена фраза джерела")
                 self.processed[key] = True
                 _save(FILES["processed"], self.processed)
                 return True
@@ -1207,6 +1213,7 @@ class Monitor:
                     not has_schedule
                     and any(_norm(phrase) in normalized for phrase in EXCLUDE_PHRASES)
                 ):
+                    _status(f"Повідомлення {message.id} відфільтровано: виключена фраза")
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     return True
@@ -1214,6 +1221,7 @@ class Monitor:
                     re.search(rf"(?<![\d.]){re.escape(group)}(?![\d.])", text)
                     for group in self.groups
                 ):
+                    _status(f"Повідомлення {message.id} пропущено: не знайдено потрібну групу")
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     return True
@@ -1221,7 +1229,22 @@ class Monitor:
                     message, chat_name, text, emergency=False, historical=historical
                 )
                 if sent_id is None:
+                    _status(f"Повідомлення {message.id}: публікацію не завершено")
                     return False
+            result_id = (
+                sent_id if "sent_id" in locals()
+                else emergency_id
+            )
+            result_type = (
+                "скасування" if _is_emergency_cancel(text) and not has_schedule
+                else "аварійна активація" if _is_emergency(text)
+                else "графік"
+            )
+            _status(
+                f"Повідомлення оброблено: {chat_name}; ID джерела {message.id}; "
+                f"тип: {result_type}; ID публікації: {result_id}; "
+                f"тип надходження: {message_kind}"
+            )
             self.processed[key] = True
             _save(FILES["processed"], self.processed)
             return True
@@ -1416,12 +1439,14 @@ class Monitor:
             raise
 
         records = list(self.timeline_messages)
-        updated = skipped = failed = 0
+        updated = skipped = failed = checked = 0
+        _status(f"Оновлення фотографій шкал розпочато: записів {len(records)}")
 
         for record in records:
             if _stop_event.is_set():
                 break
 
+            checked += 1
             text_id = record.get("text_id", record.get("id", "?"))
             photo_value = record.get("photo_id")
 
@@ -1476,6 +1501,11 @@ class Monitor:
                 _status(f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}")
                 continue
 
+        _status(
+            f"Оновлення фотографій завершено · перевірено: {checked}; "
+            f"оновлено: {updated}; пропущено: {skipped}; помилок: {failed}"
+            + ("; зупинено" if _stop_event.is_set() else "")
+        )
         _health_error("photos", failed > 0)
         if failed > 0:
             raise RuntimeError(
@@ -2225,20 +2255,15 @@ class Monitor:
                         startup_pending = False
                         daily_pending = False
                         _health_error("cleanup", False)
-                        if (
-                            cleanup_result["deleted"]
-                            or cleanup_result["skipped_forbidden"]
-                            or local_removed
-                            or cleanup_result["failed_examples"]
-                        ):
-                            _status(
-                                f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
-                                f"старих знайдено: {cleanup_result['old_found']}; "
-                                f"видалено: {cleanup_result['deleted']}; "
-                                f"невдалих: {cleanup_result['skipped_forbidden']}; "
-                                f"локальних файлів: {local_removed}; "
-                                f"звільнено: {local_freed} байт"
-                            )
+                        _status(
+                            f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
+                            f"старих знайдено: {cleanup_result['old_found']}; "
+                            f"видалено: {cleanup_result['deleted']}; "
+                            f"заборонено/пропущено: {cleanup_result['skipped_forbidden']}; "
+                            f"невдалих прикладів: {len(cleanup_result['failed_examples'])}; "
+                            f"локальних файлів: {local_removed}; "
+                            f"звільнено: {local_freed} байт"
+                        )
                         for example in cleanup_result.get("scanned_examples", []):
                             _status(f"Перевірено Telegram: {example}")
 
@@ -2414,10 +2439,12 @@ class Monitor:
     async def _pin_message(self, message_id):
         message_id = int(message_id)
         async with self._pin_lock:
+            _status(f"Закріплення: починаю закріплення повідомлення {message_id}")
             await self.bot.unpin_message(self.bot_target_entity, notify=False)
             await self.bot.pin_message(
                 self.bot_target_entity, message_id, notify=False
             )
+            _status(f"Закріплення: Telegram прийняв закріплення повідомлення {message_id}")
 
             # Remove only the Telegram service record for this exact pin.
             try:
@@ -2454,6 +2481,7 @@ class Monitor:
             self.last_pinned = message_id
             _save(FILES["last_pinned"], {"id": message_id})
             _health_error("pin", False)
+            _status(f"Закріплення завершено: повідомлення {message_id}; службових записів видалено: {len(pin_service_ids) if 'pin_service_ids' in locals() else 0}")
 
     async def _pin_daily_message(self):
         retry_delays = [30, 60, 120, 180, 240, 300]
@@ -2478,6 +2506,7 @@ class Monitor:
                         actual_message is not None
                         and getattr(actual_message, "pinned", False)
                     ):
+                        _status(f"Перевірка закріплення: повідомлення {message_id} вже закріплене в Telegram")
                         self.last_pinned = int(message_id)
                         _save(
                             FILES["last_pinned"],
@@ -2684,7 +2713,6 @@ class Monitor:
         if self.emergency_active and self.emergency_pin:
             await self._pin_message(self.emergency_pin)
 
-        _status("Синхронізацію старих фотографій під час запуску пропущено")
 
         for entity in self.source_entities:
             chat_id = str(entity.id)

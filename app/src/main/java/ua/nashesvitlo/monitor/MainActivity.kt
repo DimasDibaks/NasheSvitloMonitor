@@ -41,51 +41,89 @@ class MainActivity : Activity() {
         val result = SpannableStringBuilder(value)
         val errorColor = 0xFFD32F2F.toInt()
         val normalColor = 0xFF2196F3.toInt()
+        val greenColor = 0xFF00C853.toInt()
+        val yellowColor = 0xFFFFC857.toInt()
+
         val errorTerms = listOf(
             "помилка", "не вдалося", "не виконано", "помилк",
             "error", "exception", "failed", "traceback",
             "connectionerror", "timeout", "socket",
             "connection refused", "connection reset",
-            "проблема з'єднання", "з'єднання відсутнє"
+            "проблема з'єднання"
+        )
+
+        val yellowStarts = listOf(
+            "інтернет втрачено.",
+            "інтернет або з'єднання з telegram недоступне.",
+            "інтернет або з'єднання з telegram відсутнє.",
+            "з'єднання telegram-бота відсутнє."
+        )
+
+        val greenPhrases = listOf(
+            "інтернет відновлено.",
+            "з'єднання з telegram відновлено"
+        )
+
+        val bluePatterns = listOf(
+            Regex("наступна спроба через [0-9]+ с\\.?", RegexOption.IGNORE_CASE),
+            Regex("очікую[^.]*\\.{0,3}", RegexOption.IGNORE_CASE),
+            Regex("перепідключення[^.]*\\.{0,3}", RegexOption.IGNORE_CASE),
+            Regex("очікування[^.]*\\.{0,3}", RegexOption.IGNORE_CASE)
         )
 
         var start = 0
-        var inMonitorErrorBlock = false
         while (start < value.length) {
             val end = value.indexOf('\n', start).let {
                 if (it < 0) value.length else it
             }
-            val line = value.substring(start, end).lowercase()
-            if (line.contains("===== monitor_error.log =====")) {
-                inMonitorErrorBlock = true
-            }
-            val isMonitorErrorLabel =
-                line.trimStart().startsWith("monitor_error") ||
-                line.contains("файл: monitor_error.log")
-            val isEmptyMonitorErrorFile = line.contains("monitor_error.log") &&
-                Regex("""\|\s*0\s*байт""").containsMatchIn(line)
-            val isBlueDiagnosticLine =
-                line.trim() == "asyncio.exceptions.cancellederror" ||
-                line.trim() == "traceback (most recent call last):" ||
-                line.trim() == "===== monitor_error.log =====" ||
-                line.trimStart().startsWith("файл: monitor_error.log")
+            val line = value.substring(start, end)
+            val lower = line.lowercase()
+            val trimmed = lower.trim()
 
-            val color = if (isBlueDiagnosticLine) {
-                normalColor
-            } else if (!inMonitorErrorBlock &&
-                !isMonitorErrorLabel && !isEmptyMonitorErrorFile &&
-                errorTerms.any { term -> line.contains(term) }) {
-                errorColor
-            } else {
-                normalColor
+            val isBlueDiagnosticLine =
+                trimmed == "asyncio.exceptions.cancellederror" ||
+                trimmed == "traceback (most recent call last):" ||
+                trimmed == "===== monitor_error.log =====" ||
+                trimmed.startsWith("файл: monitor_error.log")
+
+            val yellowStart = yellowStarts.firstOrNull {
+                lower.trimStart().startsWith(it)
             }
+            val baseColor = when {
+                isBlueDiagnosticLine -> normalColor
+                yellowStart != null -> yellowColor
+                errorTerms.any { lower.contains(it) } -> errorColor
+                else -> normalColor
+            }
+
             if (end > start) {
                 result.setSpan(
-                    ForegroundColorSpan(color),
-                    start,
-                    end,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    ForegroundColorSpan(baseColor),
+                    start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
+
+                for (phrase in greenPhrases) {
+                    var index = lower.indexOf(phrase)
+                    while (index >= 0) {
+                        result.setSpan(
+                            ForegroundColorSpan(greenColor),
+                            start + index, start + index + phrase.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                        index = lower.indexOf(phrase, index + phrase.length)
+                    }
+                }
+
+                for (pattern in bluePatterns) {
+                    for (match in pattern.findAll(line)) {
+                        result.setSpan(
+                            ForegroundColorSpan(normalColor),
+                            start + match.range.first,
+                            start + match.range.last + 1,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
+                }
             }
             start = end + 1
         }
@@ -121,22 +159,13 @@ class MainActivity : Activity() {
                     TelegramRuntime.run {
                         val module = com.chaquo.python.Python.getInstance()
                             .getModule("telegram_engine")
-                        val errorLog = try {
-                            module.callAttr("monitor_error_log").toString()
-                        } catch (e: Exception) {
-                            "Не вдалося отримати monitor_error.log: ${e.message}"
-                        }
                         val storageLog = try {
                             module.callAttr("monitor_storage_diagnostics").toString()
                         } catch (e: Exception) {
                             "Не вдалося отримати діагностику сховища: ${e.message}"
                         }
                         "===== STORAGE DIAGNOSTICS =====\n$storageLog" +
-                            if (errorLog.isNotBlank()) {
-                                "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
-                            } else {
-                                "\n\nMONITOR_ERROR.LOG: файл відсутній або порожній"
-                            }
+                            "\n\nMONITOR_ERROR.LOG: вміст приховано"
                     }
                 } catch (e: Exception) {
                     "Не вдалося отримати діагностику Python: ${e.message}"
@@ -399,16 +428,6 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val statusLog = MonitorService.diagnosticLog()
                     .ifBlank { MonitorService.currentStatus() }
-                val errorLog = try {
-                    TelegramRuntime.run {
-                        com.chaquo.python.Python.getInstance()
-                            .getModule("telegram_engine")
-                            .callAttr("monitor_error_log")
-                            .toString()
-                    }
-                } catch (e: Exception) {
-                    "Не вдалося отримати monitor_error.log: ${e.message}"
-                }
                 val storageLog = try {
                     TelegramRuntime.run {
                         com.chaquo.python.Python.getInstance()
@@ -421,11 +440,7 @@ class MainActivity : Activity() {
                 }
                 val diagnostic = statusLog +
                     "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
-                    if (errorLog.isNotBlank()) {
-                        "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
-                    } else {
-                        "\n\nMONITOR_ERROR.LOG: файл відсутній або порожній"
-                    }
+                    "\n\nMONITOR_ERROR.LOG: вміст приховано"
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Діагностика", diagnostic))
                 Toast.makeText(this@MainActivity, "Діагностику скопійовано", Toast.LENGTH_SHORT).show()
