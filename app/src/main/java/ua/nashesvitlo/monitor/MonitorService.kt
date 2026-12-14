@@ -120,11 +120,12 @@ class MonitorService : Service() {
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(
                     when {
-                        value.contains("зупинено") -> "Моніторинг не працює"
+                        !isRunning() || value.contains("зупинено") ->
+                            "Моніторинг не працює!"
                         internetLost -> "Інету ліхтар!"
                         else -> "Моніторинг працює!"
                     },
-                    !value.contains("зупинено")
+                    isRunning() && !value.contains("зупинено")
                 )
                 MainActivity.updateMonitorStatus(displayMessage)
             }
@@ -145,7 +146,7 @@ class MonitorService : Service() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: android.net.Network) {
             Handler(Looper.getMainLooper()).post {
-                refreshInternetStatus(false)
+                refreshInternetStatus()
             }
         }
 

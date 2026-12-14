@@ -801,10 +801,6 @@ class Monitor:
                 sent = await self.bot.send_message(self.bot_target_entity, text)
                 if not greeting_removed:
                     await self._remove_empty_chat_greeting()
-                _status(
-                    f"TELEGRAM SEND DIAG: kind=failover "
-                    f"id={sent.id} silent={getattr(sent, 'silent', None)}"
-                )
                 sent_ids.append(sent.id)
             return sent_ids
 
@@ -1250,10 +1246,15 @@ class Monitor:
             return True
 
     async def _refresh_entities_and_handlers(self):
-        target_entity = await self.user.get_entity(self.target)
-        bot_target_entity = await self.bot.get_entity(self.target)
+        target_entity = await asyncio.wait_for(
+            self.user.get_entity(self.target), timeout=15
+        )
+        bot_target_entity = await asyncio.wait_for(
+            self.bot.get_entity(self.target), timeout=15
+        )
         source_entities = [
-            await self.user.get_entity(item) for item in self.sources
+            await asyncio.wait_for(self.user.get_entity(item), timeout=15)
+            for item in self.sources
         ]
 
         new_handlers = []
@@ -1337,7 +1338,9 @@ class Monitor:
                     self._history_syncing = True
                     _status("Інтернет або з'єднання з Telegram відсутнє. Очікую перепідключення...")
                     await asyncio.wait_for(self.user.connect(), timeout=20)
-                    if not await self.user.is_user_authorized():
+                    if not await asyncio.wait_for(
+                        self.user.is_user_authorized(), timeout=15
+                    ):
                         raise RuntimeError("Telegram-акаунт не авторизований")
 
                 if not self.bot.is_connected():
@@ -1345,15 +1348,17 @@ class Monitor:
                     self._history_syncing = True
                     _status("З'єднання Telegram-бота відсутнє. Перепідключення...")
                     await asyncio.wait_for(self.bot.connect(), timeout=20)
-                    if not await self.bot.is_user_authorized():
+                    if not await asyncio.wait_for(
+                        self.bot.is_user_authorized(), timeout=15
+                    ):
                         await asyncio.wait_for(
                             self.bot.start(bot_token=self.bot_token), timeout=30
                         )
 
 
                 if was_disconnected:
-                    await self.user.get_me()
-                    await self.bot.get_me()
+                    await asyncio.wait_for(self.user.get_me(), timeout=15)
+                    await asyncio.wait_for(self.bot.get_me(), timeout=15)
                     await self._refresh_entities_and_handlers()
 
                 history_sync_complete = True
@@ -1365,9 +1370,17 @@ class Monitor:
                         or getattr(entity, "username", None)
                         or str(entity.id)
                     )
-                    async for message in self.user.iter_messages(
+                    message_iterator = self.user.iter_messages(
                         entity, min_id=last_id, reverse=True
-                    ):
+                    ).__aiter__()
+                    while True:
+                        try:
+                            message = await asyncio.wait_for(
+                                message_iterator.__anext__(), timeout=20
+                            )
+                        except StopAsyncIteration:
+                            break
+
                         ok = await self.process_message(
                             message, chat_name, historical=was_disconnected
                         )

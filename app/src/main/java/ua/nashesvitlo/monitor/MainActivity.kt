@@ -59,6 +59,8 @@ class MainActivity : Activity() {
         )
 
         val yellowPhrases = listOf(
+            "моніторинг не працює!",
+            "моніторинг не запущено!",
             "інету ліхтар!",
             "інтернет втрачено.",
             "недоступне",
@@ -75,6 +77,7 @@ class MainActivity : Activity() {
             Regex("перепідключення[^.]*\\.{0,3}", RegexOption.IGNORE_CASE),
             Regex("очікування[^.]*\\.{0,3}", RegexOption.IGNORE_CASE)
         )
+
         val timestampPattern =
             Regex("^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2} \\|")
 
@@ -118,41 +121,24 @@ class MainActivity : Activity() {
                     )
                 }
 
-                for (phrase in greenPhrases) {
-                    var index = lower.indexOf(phrase)
-                    while (index >= 0) {
-                        result.setSpan(
-                            ForegroundColorSpan(greenColor),
-                            start + index, start + index + phrase.length,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                        index = lower.indexOf(phrase, index + phrase.length)
+                fun applyPhrases(phrases: List<String>, color: Int) {
+                    for (phrase in phrases) {
+                        var index = lower.indexOf(phrase)
+                        while (index >= 0) {
+                            result.setSpan(
+                                ForegroundColorSpan(color),
+                                start + index,
+                                start + index + phrase.length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            index = lower.indexOf(phrase, index + phrase.length)
+                        }
                     }
                 }
 
-                for (phrase in yellowPhrases) {
-                    var index = lower.indexOf(phrase)
-                    while (index >= 0) {
-                        result.setSpan(
-                            ForegroundColorSpan(yellowColor),
-                            start + index, start + index + phrase.length,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                        index = lower.indexOf(phrase, index + phrase.length)
-                    }
-                }
-
-                for (phrase in bluePhrases) {
-                    var index = lower.indexOf(phrase)
-                    while (index >= 0) {
-                        result.setSpan(
-                            ForegroundColorSpan(normalColor),
-                            start + index, start + index + phrase.length,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                        index = lower.indexOf(phrase, index + phrase.length)
-                    }
-                }
+                applyPhrases(greenPhrases, greenColor)
+                applyPhrases(yellowPhrases, yellowColor)
+                applyPhrases(bluePhrases, normalColor)
 
                 for (pattern in bluePatterns) {
                     for (match in pattern.findAll(line)) {
@@ -164,17 +150,48 @@ class MainActivity : Activity() {
                         )
                     }
                 }
+
+                // Крапка відповідає фактичному заголовку стану.
+                if (line.startsWith("●")) {
+                    val dotColor = when {
+                        lower.contains("моніторинг працює!") &&
+                            !lower.contains("не працює") -> greenColor
+                        lower.contains("моніторинг не працює!") ||
+                            lower.contains("моніторинг не запущено!") ||
+                            lower.contains("інету ліхтар!") -> yellowColor
+                        else -> normalColor
+                    }
+                    result.setSpan(
+                        ForegroundColorSpan(dotColor),
+                        start, start + 1,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+
+                // У змішаному повідомленні помилка червона навіть
+                // тоді, коли попередня частина рядка жовта.
+                val errorLabel = lower.indexOf("помилка:")
+                if (errorLabel >= 0) {
+                    result.setSpan(
+                        ForegroundColorSpan(errorColor),
+                        start + errorLabel, end,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
             }
+
             start = end + 1
         }
         return result
     }
 
     private fun statusHeadline(message: String): String {
+        if (!MonitorService.isRunning()) {
+            return "Моніторинг не працює!"
+        }
+
         val lower = message.lowercase()
         return when {
-            lower.contains("зупинено") || lower.contains("не працює") ->
-                "Моніторинг не працює"
             lower.contains("інету ліхтар") ||
                 lower.contains("недоступне") ||
                 lower.contains("відсутнє") ||
@@ -542,7 +559,7 @@ class MainActivity : Activity() {
             isVerticalScrollBarEnabled = true
             setBackgroundColor(panel)
         }
-        status = text("●  Моніторинг не запущено", 13, 0xFFFFC857.toInt(), false).apply {
+        status = text("●  Моніторинг не запущено!", 13, 0xFFFFC857.toInt(), false).apply {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             gravity = Gravity.TOP or Gravity.START
             setTextIsSelectable(true)
