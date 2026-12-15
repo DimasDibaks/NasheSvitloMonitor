@@ -608,6 +608,7 @@ class Monitor:
         self._process_locks = {}
         self._history_syncing = False
         self._pin_lock = asyncio.Lock()
+        self._daily_cleanup_check_requested = False
         self._timeline_refresh_lock = asyncio.Lock()
 
     async def _destination_find(self, text):
@@ -1405,6 +1406,7 @@ class Monitor:
                 if was_disconnected and history_sync_complete:
                     _health_error("telegram_connection", False)
                     _status("З'єднання з Telegram відновлено")
+                    self._daily_cleanup_check_requested = True
                     self._cleanup_wakeup.set()
                     self._history_syncing = False
                     self._timeline_wakeup.set()
@@ -1567,7 +1569,7 @@ class Monitor:
         history_text_ids = set()
         for index, message in enumerate(messages):
             if _stop_event.is_set():
-                return
+                return False
             text = message.message or ""
             if "🇺🇦НАША ГРУПА🔱" not in text:
                 continue
@@ -1798,13 +1800,14 @@ class Monitor:
                 "Синхронізацію перервано: Telegram не повернув "
                 "жодного придатного розкладу; локальні записи збережено"
             )
-            return
+            return False
 
         records.sort(
             key=lambda item: int(item.get("text_id", item.get("id", 0)))
         )
         self.timeline_messages = records
         _save(FILES["timelines"], self.timeline_messages)
+        return True
 
 
     async def _cleanup_old_target_messages(self, cutoff=None):
@@ -2122,10 +2125,11 @@ class Monitor:
             "scanned_examples": scanned_examples,
         }
 
-    async def _cleanup_local_files(self, cutoff=None):
+    async def _cleanup_local_files(self, cutoff=None, strict=False):
         """Keep PNG files referenced by remaining timeline records."""
         removed = 0
         freed = 0
+        failures = []
 
         async with self._timeline_refresh_lock:
             referenced_dates = set()
@@ -2151,19 +2155,24 @@ class Monitor:
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
+                    failures.append(f"{path.name}: {exc}")
                     _health_error("cleanup", True)
                     _status(
                         f"Не вдалося очистити локальний файл "
                         f"{path.name}: {exc}"
                     )
 
+        if strict and failures:
+            raise RuntimeError(
+                "Не вдалося очистити локальні файли: "
+                + "; ".join(failures)
+            )
         return removed, freed
 
     async def _cleanup_target_scheduler(self):
-        """Clean on startup, at local midnight, and at schedule expiry."""
-        _status("Планувальник очищення запущено: старт + 00:05 + завершення графіків")
+        """Clean at 00:05, after reconnection, and at schedule expiry."""
+        _status("Планувальник очищення запущено: 00:05 + відновлення зв’язку + завершення графіків")
 
-        startup_pending = True
         now = datetime.now()
         next_midnight = now.replace(
             hour=0, minute=5, second=0, microsecond=0
@@ -2173,8 +2182,17 @@ class Monitor:
 
         while not _stop_event.is_set():
             now = datetime.now()
+            if self._daily_cleanup_check_requested:
+                self._daily_cleanup_check_requested = False
+                daily_pending = (
+                    self.cleanup_state.get("daily_date")
+                    != now.strftime("%Y-%m-%d")
+                )
             if now >= next_midnight:
-                daily_pending = True
+                daily_pending = (
+                    self.cleanup_state.get("daily_date")
+                    != now.strftime("%Y-%m-%d")
+                )
                 next_midnight += timedelta(days=1)
 
             deadlines = []
@@ -2216,17 +2234,14 @@ class Monitor:
             )
 
             if (
-                startup_pending or daily_pending or expiry_pending
-                or self._cleanup_requested
+                daily_pending or expiry_pending or self._cleanup_requested
             ):
                 self._cleanup_wakeup.clear()
                 if (
                     self.bot.is_connected()
                     and self.bot_target_entity is not None
                 ):
-                    if startup_pending:
-                        reason = "після запуску"
-                    elif daily_pending:
+                    if daily_pending:
                         reason = "за розкладом о 00:05"
                     elif expiry_pending:
                         reason = "після завершення графіка або строку скасування"
@@ -2235,28 +2250,73 @@ class Monitor:
 
                     requested_cleanup = self._cleanup_requested
                     self._cleanup_requested = False
+                    daily_required = daily_pending
                     try:
                         _status(f"Очищення каналу {reason}")
                         cleanup_cutoff = _cleanup_cutoff()
-                        await self._sync_timeline_history(cleanup_cutoff)
+                        history_synced = await self._sync_timeline_history(
+                            cleanup_cutoff
+                        )
+                        if daily_required and history_synced is not True:
+                            raise RuntimeError(
+                                "Синхронізація історії Telegram не завершилася успішно"
+                            )
 
                         cleanup_result = await self._cleanup_old_target_messages(
                             cleanup_cutoff
                         )
                         local_removed, local_freed = (
-                            await self._cleanup_local_files(cleanup_cutoff)
+                            await self._cleanup_local_files(
+                                cleanup_cutoff, strict=daily_required
+                            )
                         )
 
                         await self._ensure_empty_chat_greeting()
 
-                        if daily_pending:
-                            self.cleanup_state["daily_date"] = (
+
+                        remaining_due = any(
+                            (
+                                (expiry := _schedule_expiry(item)) is not None
+                                and expiry <= datetime.now()
+                            )
+                            or bool(item.get("orphan_message_ids"))
+                            for item in self.timeline_messages
+                        )
+                        if (
+                            self.emergency_message.get("type") == "cancel"
+                            and self.emergency_message.get("date")
+                        ):
+                            try:
+                                cancel_date = datetime.strptime(
+                                    str(self.emergency_message["date"]),
+                                    "%Y-%m-%d"
+                                ).date()
+                                remaining_due = remaining_due or (
+                                    cancel_date < datetime.now().date()
+                                )
+                            except (TypeError, ValueError):
+                                pass
+
+                        if daily_required:
+                            if (
+                                cleanup_result["skipped_forbidden"]
+                                or cleanup_result["failed_examples"]
+                            ):
+                                raise RuntimeError(
+                                    "Не всі старі повідомлення вдалося видалити"
+                                )
+                            if remaining_due:
+                                raise RuntimeError(
+                                    "Після очищення залишилися прострочені записи або ID"
+                                )
+                            updated_state = dict(self.cleanup_state)
+                            updated_state["daily_date"] = (
                                 datetime.now().strftime("%Y-%m-%d")
                             )
-                            _save(FILES["cleanup"], self.cleanup_state)
+                            _save(FILES["cleanup"], updated_state)
+                            self.cleanup_state = updated_state
+                            daily_pending = False
 
-                        startup_pending = False
-                        daily_pending = False
                         _health_error("cleanup", False)
                         cleanup_has_activity = any((
                             cleanup_result["scanned"],
@@ -2282,30 +2342,6 @@ class Monitor:
 
                         for error in cleanup_result["failed_examples"]:
                             _status(f"Не видалено повідомлення: {error}")
-
-                        remaining_due = any(
-                            (
-                                (expiry := _schedule_expiry(item)) is not None
-                                and expiry <= datetime.now()
-                            )
-                            or bool(item.get("orphan_message_ids"))
-                            for item in self.timeline_messages
-                        )
-                        if (
-                            self.emergency_message.get("type") == "cancel"
-                            and self.emergency_message.get("date")
-                        ):
-                            try:
-                                cancel_date = datetime.strptime(
-                                    str(self.emergency_message["date"]),
-                                    "%Y-%m-%d"
-                                ).date()
-                                remaining_due = remaining_due or (
-                                    cancel_date < datetime.now().date()
-                                )
-                            except (TypeError, ValueError):
-                                pass
-
                         expiry_retry_at = (
                             datetime.now() + timedelta(minutes=5)
                             if remaining_due else None
