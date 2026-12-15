@@ -695,7 +695,7 @@ class Monitor:
             )
             try:
                 if method == "unpin_message":
-                    await action(entity, message_id)
+                    await action(entity, message_id, notify=False)
                 else:
                     await action(entity, [message_id])
                 return None
@@ -705,7 +705,7 @@ class Monitor:
                     await asyncio.sleep(float(wait) + 1)
                     try:
                         if method == "unpin_message":
-                            await action(entity, message_id)
+                            await action(entity, message_id, notify=False)
                         else:
                             await action(entity, [message_id])
                         return None
@@ -1139,7 +1139,8 @@ class Monitor:
                 ):
                     try:
                         await self.bot.unpin_message(
-                            self.bot_target_entity, emergency_pin_id
+                            self.bot_target_entity, emergency_pin_id,
+                            notify=False
                         )
                     except Exception as exc:
                         _status(f"Не вдалося зняти аварійне закріплення: {exc}")
@@ -1982,7 +1983,7 @@ class Monitor:
             action = getattr(client, method)
             try:
                 if method == "unpin_message":
-                    await action(entity, message_id)
+                    await action(entity, message_id, notify=False)
                 else:
                     await action(entity, [message_id])
                 return None
@@ -1992,7 +1993,7 @@ class Monitor:
                     await asyncio.sleep(float(wait) + 1)
                     try:
                         if method == "unpin_message":
-                            await action(entity, message_id)
+                            await action(entity, message_id, notify=False)
                         else:
                             await action(entity, [message_id])
                         return None
@@ -2451,6 +2452,22 @@ class Monitor:
     async def _pin_message(self, message_id):
         message_id = int(message_id)
         async with self._pin_lock:
+            actual_message = await self.user.get_messages(
+                self.target_entity, ids=message_id
+            )
+            if (
+                actual_message is not None
+                and getattr(actual_message, "pinned", False)
+            ):
+                self.last_pinned = message_id
+                _save(FILES["last_pinned"], {"id": message_id})
+                _health_error("pin", False)
+                _status(
+                    f"Закріплення пропущено: повідомлення {message_id} "
+                    f"вже закріплене в Telegram"
+                )
+                return
+
             _status(f"Закріплення: починаю закріплення повідомлення {message_id}")
             await self.bot.unpin_message(self.bot_target_entity, notify=False)
             await self.bot.pin_message(
