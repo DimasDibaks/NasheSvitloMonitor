@@ -1072,7 +1072,7 @@ class Monitor:
                     not historical
                     and is_today
                     and not self.emergency_active
-                    and not self._schedule_is_expired(record, now)
+                    and not _schedule_is_expired(record, now)
                 ):
                     self.last_schedule_pin = int(message_id)
                     _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
@@ -2600,7 +2600,7 @@ class Monitor:
 
                         if (
                             schedule_date >= now.date()
-                            and not self._schedule_is_expired(record, now)
+                            and not _schedule_is_expired(record, now)
                         ):
                             candidates.append((schedule_date, candidate_id))
                     except (TypeError, ValueError):
