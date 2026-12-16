@@ -670,12 +670,20 @@ class Monitor:
         if existing_id is not None:
             self.empty_greeting_id = int(existing_id)
             _save(FILES["empty_greeting"], {"id": self.empty_greeting_id})
+            try:
+                await self._pin_message(self.empty_greeting_id)
+            except Exception as exc:
+                _status(f"Не вдалося закріпити повідомлення очікування: {type(exc).__name__}: {exc}")
             return
 
         sent = await self.bot.send_message(self.bot_target_entity, greeting)
         self.empty_greeting_id = int(sent.id)
         _save(FILES["empty_greeting"], {"id": self.empty_greeting_id})
         _status(f"Привітання додано до порожнього чату · ID {sent.id}")
+        try:
+            await self._pin_message(self.empty_greeting_id)
+        except Exception as exc:
+            _status(f"Не вдалося закріпити повідомлення очікування: {type(exc).__name__}: {exc}")
 
     async def _destination_latest_text(self):
         async for message in self.user.iter_messages(self.target_entity, limit=10):
@@ -1059,6 +1067,11 @@ class Monitor:
                 ]
                 self.timeline_messages.append(record)
                 _save(FILES["timelines"], self.timeline_messages)
+                if not historical and not self.emergency_active:
+                    try:
+                        await self._pin_message(message_id)
+                    except Exception as exc:
+                        _status(f"Не вдалося одразу закріпити новий графік {message_id}: {type(exc).__name__}: {exc}")
                 self._cleanup_requested = True
                 self._cleanup_wakeup.set()
 
@@ -1445,7 +1458,6 @@ class Monitor:
 
         records = list(self.timeline_messages)
         updated = skipped = failed = checked = 0
-        _status(f"Оновлення фотографій шкал розпочато: записів {len(records)}")
 
         for record in records:
             if _stop_event.is_set():
@@ -1506,11 +1518,6 @@ class Monitor:
                 _status(f"Помилка шкали {text_id}: {type(exc).__name__}: {exc}")
                 continue
 
-        _status(
-            f"Оновлення фотографій завершено · перевірено: {checked}; "
-            f"оновлено: {updated}; пропущено: {skipped}; помилок: {failed}"
-            + ("; зупинено" if _stop_event.is_set() else "")
-        )
         _health_error("photos", failed > 0)
         if failed > 0:
             raise RuntimeError(
@@ -1818,6 +1825,7 @@ class Monitor:
         now = datetime.now()
         today = now.date()
         scanned = old_found = deleted = skipped_forbidden = 0
+        service_deleted = 0
         failed_examples = []
         scanned_examples = []
         deleted_ids = set()
@@ -1923,6 +1931,13 @@ class Monitor:
             record_deleted = await self._delete_target_message_ids(record_ids)
             deleted_ids.update(record_deleted)
             deleted += len(record_deleted)
+            service_ids = set()
+            for value in item.get("pin_service_message_ids") or []:
+                try:
+                    service_ids.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+            service_deleted += len(record_deleted & service_ids)
 
             failed_record_ids = record_ids - record_deleted
             if failed_record_ids or remaining_orphans:
@@ -2120,6 +2135,7 @@ class Monitor:
             "scanned": scanned,
             "old_found": old_found,
             "deleted": deleted,
+            "service_deleted": service_deleted,
             "skipped_forbidden": skipped_forbidden,
             "failed_examples": failed_examples,
             "scanned_examples": scanned_examples,
@@ -2324,16 +2340,17 @@ class Monitor:
                             cleanup_result["deleted"],
                             cleanup_result["skipped_forbidden"],
                             len(cleanup_result["failed_examples"]),
+                            cleanup_result["service_deleted"],
                             local_removed,
                             local_freed,
                         ))
-                        if cleanup_has_activity:
+                        if daily_required or cleanup_has_activity:
                             _status(
                                 f"Очищення завершено · перевірено: {cleanup_result['scanned']}; "
                                 f"старих знайдено: {cleanup_result['old_found']}; "
                                 f"видалено: {cleanup_result['deleted']}; "
-                                f"заборонено/пропущено: {cleanup_result['skipped_forbidden']}; "
-                                f"невдалих прикладів: {len(cleanup_result['failed_examples'])}; "
+                                f"службових повідомлень видалено: {cleanup_result['service_deleted']}; "
+                                f"не видалено/пропущено: {cleanup_result['skipped_forbidden']}; "
                                 f"локальних файлів: {local_removed}; "
                                 f"звільнено: {local_freed} байт"
                             )
@@ -2555,7 +2572,10 @@ class Monitor:
         while not _stop_event.is_set():
             try:
                 today = datetime.now().strftime("%d.%m.%Y")
-                message_id = self.daily_messages.get(today)
+                message_id = (
+                    int(self.last_schedule_pin or 0)
+                    or self.daily_messages.get(today)
+                )
 
                 current_pinned = int(self.last_pinned or 0)
                 if (
