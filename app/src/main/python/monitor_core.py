@@ -1046,8 +1046,6 @@ class Monitor:
             )
 
             if message_id is not None:
-                self.last_schedule_pin = int(message_id)
-                _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
                 day_key = date_value.strftime("%d.%m.%Y")
                 self.daily_messages[day_key] = int(message_id)
                 _save(FILES["daily"], self.daily_messages)
@@ -1067,11 +1065,22 @@ class Monitor:
                 ]
                 self.timeline_messages.append(record)
                 _save(FILES["timelines"], self.timeline_messages)
-                if not historical and not self.emergency_active:
+
+                now = datetime.now()
+                is_today = date_value.date() == now.date()
+                if (
+                    not historical
+                    and is_today
+                    and not self.emergency_active
+                    and not self._schedule_is_expired(record, now)
+                ):
+                    self.last_schedule_pin = int(message_id)
+                    _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
                     try:
                         await self._pin_message(message_id)
                     except Exception as exc:
                         _status(f"Не вдалося одразу закріпити новий графік {message_id}: {type(exc).__name__}: {exc}")
+
                 self._cleanup_requested = True
                 self._cleanup_wakeup.set()
 
@@ -2571,11 +2580,46 @@ class Monitor:
 
         while not _stop_event.is_set():
             try:
-                today = datetime.now().strftime("%d.%m.%Y")
-                message_id = (
-                    int(self.last_schedule_pin or 0)
-                    or self.daily_messages.get(today)
-                )
+                now = datetime.now()
+                candidates = []
+                today_records = []
+
+                for record in self.timeline_messages:
+                    try:
+                        schedule_date = datetime.strptime(
+                            record.get("date", ""), "%d.%m.%Y"
+                        ).date()
+                        candidate_id = int(
+                            record.get("text_id") or record.get("id") or 0
+                        )
+                        if candidate_id <= 0:
+                            continue
+
+                        if schedule_date == now.date():
+                            today_records.append((schedule_date, candidate_id))
+
+                        if (
+                            schedule_date >= now.date()
+                            and not self._schedule_is_expired(record, now)
+                        ):
+                            candidates.append((schedule_date, candidate_id))
+                    except (TypeError, ValueError):
+                        continue
+
+                today_candidates = [
+                    item for item in candidates if item[0] == now.date()
+                ]
+                if today_candidates:
+                    selected = max(today_candidates, key=lambda item: item[1])
+                elif today_records and candidates:
+                    selected = min(candidates, key=lambda item: (item[0], -item[1]))
+                else:
+                    selected = None
+
+                message_id = selected[1] if selected else None
+                if message_id and int(self.last_schedule_pin or 0) != message_id:
+                    self.last_schedule_pin = int(message_id)
+                    _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
 
                 current_pinned = int(self.last_pinned or 0)
                 if (
@@ -2887,7 +2931,9 @@ class Monitor:
         _internet_event = asyncio.Event()
         _active_loop = asyncio.get_running_loop()
         _active_monitor = self
-        watcher_task = asyncio.create_task(self._watch_internet())
+        watcher_task = asyncio.create_task(
+            self._watch_internet(), name="watch_internet"
+        )
         diagnostics_task = asyncio.create_task(
             self._monthly_diagnostics_cleanup_scheduler(),
             name="monthly_diagnostics_cleanup"
@@ -2943,10 +2989,18 @@ class Monitor:
             if _stop_event.is_set():
                 return
 
-            poll_task = asyncio.create_task(self._poll_sources())
-            pin_task = asyncio.create_task(self._pin_daily_message())
-            timeline_task = asyncio.create_task(self._update_timeline_images())
-            cleanup_task = asyncio.create_task(self._cleanup_target_scheduler())
+            poll_task = asyncio.create_task(
+                self._poll_sources(), name="poll_sources"
+            )
+            pin_task = asyncio.create_task(
+                self._pin_daily_message(), name="pin_daily_message"
+            )
+            timeline_task = asyncio.create_task(
+                self._update_timeline_images(), name="update_timeline_images"
+            )
+            cleanup_task = asyncio.create_task(
+                self._cleanup_target_scheduler(), name="cleanup_target_scheduler"
+            )
             tasks = (
                 poll_task, pin_task, timeline_task, cleanup_task,
                 watcher_task, diagnostics_task
@@ -2972,13 +3026,85 @@ class Monitor:
                     except asyncio.CancelledError:
                         details = (
                             f"\n[{datetime.now().isoformat(timespec='seconds')}] "
-                            f"НЕОЧІКУВАНЕ СКАСУВАННЯ ФОНОВОЇ ЗАДАЧІ: "
-                            f"{task.get_name()}\n"
+                            f"СКАСОВАНО ФОНОВУ ЗАДАЧУ: {task.get_name()}\n"
                             f"Coroutine: {task.get_coro()!r}\n"
                             f"{traceback.format_exc()}\n"
                         )
                         _write_monitor_error(details, append=True)
-                        raise
+
+                        if _stop_event.is_set():
+                            break
+
+                        replacement_task = None
+
+                        if task is poll_task:
+                            _status(
+                                "Задачу опитування скасовано. "
+                                "Відновлюю з'єднання та опитування..."
+                            )
+                            try:
+                                await self.user.disconnect()
+                            except Exception:
+                                pass
+                            try:
+                                await self.bot.disconnect()
+                            except Exception:
+                                pass
+
+                            replacement_task = asyncio.create_task(
+                                self._poll_sources(), name="poll_sources"
+                            )
+                            poll_task = replacement_task
+
+                        elif task is pin_task:
+                            replacement_task = asyncio.create_task(
+                                self._pin_daily_message(),
+                                name="pin_daily_message"
+                            )
+                            pin_task = replacement_task
+
+                        elif task is timeline_task:
+                            replacement_task = asyncio.create_task(
+                                self._update_timeline_images(),
+                                name="update_timeline_images"
+                            )
+                            timeline_task = replacement_task
+
+                        elif task is cleanup_task:
+                            replacement_task = asyncio.create_task(
+                                self._cleanup_target_scheduler(),
+                                name="cleanup_target_scheduler"
+                            )
+                            cleanup_task = replacement_task
+
+                        elif task is watcher_task:
+                            replacement_task = asyncio.create_task(
+                                self._watch_internet(),
+                                name="watch_internet"
+                            )
+                            watcher_task = replacement_task
+
+                        elif task is diagnostics_task:
+                            replacement_task = asyncio.create_task(
+                                self._monthly_diagnostics_cleanup_scheduler(),
+                                name="monthly_diagnostics_cleanup"
+                            )
+                            diagnostics_task = replacement_task
+
+                        if replacement_task is None:
+                            raise RuntimeError(
+                                "Не вдалося визначити скасовану фонову задачу: "
+                                f"{task.get_name()}"
+                            )
+
+                        tasks = tuple(
+                            replacement_task if item is task else item
+                            for item in tasks
+                        )
+                        _status(
+                            f"Фонову задачу {task.get_name()} відновлено"
+                        )
+                        continue
                     except Exception:
                         details = (
                             f"\n[{datetime.now().isoformat(timespec='seconds')}] "
