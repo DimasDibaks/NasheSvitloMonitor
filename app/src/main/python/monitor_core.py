@@ -1067,7 +1067,7 @@ class Monitor:
                 _save(FILES["timelines"], self.timeline_messages)
 
                 now = datetime.now()
-                is_today = date_value.date() == now.date()
+                is_today = date_value == now.date()
                 if (
                     not historical
                     and is_today
