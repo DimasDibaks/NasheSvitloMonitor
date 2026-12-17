@@ -828,8 +828,8 @@ class Monitor:
                 )
 
             next_message = None
-            async for message in self.bot.iter_messages(
-                self.bot_target_entity,
+            async for message in self.user.iter_messages(
+                self.target_entity,
                 min_id=existing_id,
                 reverse=True,
                 limit=10
