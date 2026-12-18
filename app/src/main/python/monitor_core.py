@@ -1029,6 +1029,12 @@ class Monitor:
                 )
             caption = "\n".join(short_lines)
 
+            waiting_message_id = None
+            if date_value != datetime.now().date():
+                waiting_message_id = await self._destination_find(
+                    "💜Ку-ку! Чекаємо на новини (насправді, ні 😊 )!💜"
+                )
+
             text_message_id, photo_message_id = await self._send_timeline_failover(
                 message.chat_id, message.id, caption, schedule, date_value, historical
             )
@@ -1070,7 +1076,7 @@ class Monitor:
                 is_today = date_value == now.date()
                 if (
                     not historical
-                    and is_today
+                    and (is_today or waiting_message_id is not None)
                     and not self.emergency_active
                     and not _schedule_is_expired(record, now)
                 ):
