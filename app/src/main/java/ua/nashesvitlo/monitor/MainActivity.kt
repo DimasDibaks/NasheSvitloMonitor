@@ -7,6 +7,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -536,6 +539,8 @@ class MainActivity : Activity() {
             setOnClickListener {
                 isEnabled = false
                 Thread {
+                    val androidPersistentLog =
+                        MonitorService.persistentDiagnosticLog(this@MainActivity)
                     val statusLog = MonitorService.diagnosticLog()
                         .ifBlank { MonitorService.currentStatus() }
                     val errorLog = try {
@@ -558,7 +563,9 @@ class MainActivity : Activity() {
                     } catch (e: Exception) {
                         "Не вдалося отримати діагностику сховища: ${e.message}"
                     }
-                    val diagnostic = statusLog +
+                    val diagnostic =
+                        "===== ANDROID PERSISTENT DIAGNOSTICS =====\n$androidPersistentLog" +
+                        "\n\n===== CURRENT ANDROID STATUS =====\n$statusLog" +
                         "\n\n===== STORAGE DIAGNOSTICS =====\n$storageLog" +
                         if (errorLog.isNotBlank()) {
                             "\n\n===== MONITOR_ERROR.LOG =====\n$errorLog"
@@ -591,6 +598,7 @@ class MainActivity : Activity() {
         monitorToggle = Button(this).apply {
             setOnClickListener {
                 if (MonitorService.isRunning()) {
+                    SettingsStore.setMonitoringEnabled(this@MainActivity, false)
                     val intent = Intent(this@MainActivity, MonitorService::class.java).apply {
                         action = MonitorService.ACTION_STOP
                     }
@@ -598,6 +606,7 @@ class MainActivity : Activity() {
                 } else {
                     val config = saveSettings(saved.deviceId) ?: return@setOnClickListener
                     saveTelegramCredentials() ?: return@setOnClickListener
+                    SettingsStore.setMonitoringEnabled(this@MainActivity, true)
                     val intent = Intent(this@MainActivity, MonitorService::class.java).apply {
                         action = MonitorService.ACTION_START
                         putExtra(MonitorService.EXTRA_ROLE, config.role)
@@ -614,6 +623,57 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
         ))
         updateMonitorToggle()
+
+        val batteryExemptionButton = Button(this).apply {
+            text = "ДОЗВОЛИТИ РОБОТУ У ФОНОВОМУ РЕЖИМІ"
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Для цієї версії Android дозвіл не потрібен",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+                    if (powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Застосунок уже виключено з оптимізації батареї",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Робота у фоновому режимі")
+                            .setMessage(
+                                "Дозвіл зменшує ризик зупинки моніторингу системою для економії батареї. " +
+                                "Він не вимикає всі обмеження MIUI та не гарантує безперервну роботу."
+                            )
+                            .setNegativeButton("Скасувати", null)
+                            .setPositiveButton("Продовжити") { _, _ ->
+                                try {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:$packageName")
+                                        )
+                                    )
+                                } catch (e: Exception) {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Не вдалося відкрити запит дозволу: ${e.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                            .show()
+                    }
+                }
+            }
+        }
+        outlineButton(batteryExemptionButton)
+        mainScreen.addView(batteryExemptionButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+        ))
 
         mainScreen.addView(section("СТАН ПРИСТРОЮ"))
         val statusScroll = ScrollView(this).apply {

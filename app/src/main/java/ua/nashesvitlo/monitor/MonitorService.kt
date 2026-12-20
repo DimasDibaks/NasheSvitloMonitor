@@ -31,6 +31,14 @@ class MonitorService : Service() {
         @Volatile private var instance: MonitorService? = null
 
         @JvmStatic
+        fun reportProgress() {
+            instance?.let { service ->
+                service.lastProgressAt = System.currentTimeMillis()
+                service.watchdogWarningShown = false
+            }
+        }
+
+        @JvmStatic
         fun currentStatus(): String = lastStatus
 
         @JvmStatic
@@ -48,18 +56,61 @@ class MonitorService : Service() {
             }
         }
 
-        @JvmStatic
-        fun logDiagnostic(message: String) {
+        private fun appendDiagnostic(message: String) {
             val timestamp = java.text.SimpleDateFormat(
                 "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
             ).format(java.util.Date())
+            val entry = "$timestamp | ${message.take(16000)}"
             synchronized(diagnosticEntries) {
-                diagnosticEntries.addLast("$timestamp | $message")
-                while (diagnosticEntries.size > 100) {
-                    diagnosticEntries.removeFirst()
-                }
+                diagnosticEntries.addLast(entry)
+                while (diagnosticEntries.size > 100) diagnosticEntries.removeFirst()
             }
             Log.i(TAG, message)
+
+            val context = instance?.applicationContext ?: return
+            try {
+                val dir = context.filesDir
+                val current = java.io.File(dir, "monitor_diagnostics.log")
+                val archive1 = java.io.File(dir, "monitor_diagnostics.log.1")
+                val archive2 = java.io.File(dir, "monitor_diagnostics.log.2")
+                val maxAge = 7L * 24 * 60 * 60 * 1000
+                val now = System.currentTimeMillis()
+
+                listOf(current, archive1, archive2).forEach {
+                    if (it.exists() && now - it.lastModified() > maxAge) it.delete()
+                }
+
+                val line = "$entry\n"
+                val bytes = line.toByteArray(Charsets.UTF_8)
+                val limit = 1024L * 1024L
+                if (current.exists() && current.length() + bytes.size > limit) {
+                    archive2.delete()
+                    if (archive1.exists()) archive1.renameTo(archive2)
+                    current.renameTo(archive1)
+                }
+                current.appendText(line, Charsets.UTF_8)
+            } catch (e: Exception) {
+                Log.e(TAG, "Не вдалося зберегти Android-діагностику", e)
+            }
+        }
+
+        @JvmStatic
+        fun logDiagnostic(message: String) {
+            appendDiagnostic(message)
+        }
+
+        @JvmStatic
+        fun persistentDiagnosticLog(context: android.content.Context): String {
+            val dir = context.filesDir
+            return listOf(
+                "monitor_diagnostics.log.2",
+                "monitor_diagnostics.log.1",
+                "monitor_diagnostics.log"
+            ).mapNotNull {
+                val file = java.io.File(dir, it)
+                if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                else null
+            }.joinToString("\n")
         }
 
         @JvmStatic
@@ -109,16 +160,7 @@ class MonitorService : Service() {
             }
             lastStatus = displayMessage
 
-            val timestamp = java.text.SimpleDateFormat(
-                "dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault()
-            ).format(java.util.Date())
-            synchronized(diagnosticEntries) {
-                diagnosticEntries.addLast("$timestamp | $message")
-                while (diagnosticEntries.size > 100) {
-                    diagnosticEntries.removeFirst()
-                }
-            }
-            Log.i(TAG, message)
+            appendDiagnostic(message)
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(
                     when {
@@ -231,9 +273,53 @@ class MonitorService : Service() {
         Thread(runnable, "NasheSvitloNetwork").apply { isDaemon = true }
     }
     private val running = AtomicBoolean(false)
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    @Volatile private var lastProgressAt = 0L
+    @Volatile private var watchdogWarningShown = false
+    @Volatile private var watchdogRecoveryRequested = false
+    @Volatile private var watchdogPausedAt = 0L
+    @Volatile private var watchdogRecoveryAttempts = 0
+    @Volatile private var pythonCallActive = false
     private val stopRequested = AtomicBoolean(false)
     @Volatile private var monitorThread: Thread? = null
     @Volatile private var notificationState = "Моніторинг не працює"
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!running.get()) return
+
+            val now = System.currentTimeMillis()
+            if (internetLost) {
+                if (watchdogPausedAt == 0L) watchdogPausedAt = now
+                watchdogHandler.postDelayed(this, 60_000)
+                return
+            }
+
+            if (watchdogPausedAt != 0L) {
+                lastProgressAt += now - watchdogPausedAt
+                watchdogPausedAt = 0L
+            }
+
+            val stalled = now - lastProgressAt
+            if (stalled >= 15 * 60_000L && !watchdogRecoveryRequested) {
+                if (watchdogRecoveryAttempts >= 3) {
+                    watchdogRecoveryRequested = true
+                    logDiagnostic("WATCHDOG: вичерпано 3 спроби відновлення; моніторинг зупиняється")
+                    requestMonitorStop()
+                } else {
+                    watchdogRecoveryAttempts++
+                    watchdogRecoveryRequested = true
+                    logDiagnostic("WATCHDOG: 15 хвилин без прогресу; спроба відновлення ${watchdogRecoveryAttempts}/3")
+                    requestMonitorStop(watchdog = true)
+                }
+            } else if (stalled >= 10 * 60_000L && !watchdogWarningShown) {
+                watchdogWarningShown = true
+                logDiagnostic("WATCHDOG: 10 хвилин без прогресу; очікується відновлення")
+            }
+
+            if (running.get()) watchdogHandler.postDelayed(this, 60_000)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -252,6 +338,7 @@ class MonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "onStartCommand: action=${intent?.action}, startId=$startId")
         if (intent?.action == ACTION_STOP) {
+            SettingsStore.setMonitoringEnabled(this, false)
             requestMonitorStop()
             return START_NOT_STICKY
         }
@@ -268,58 +355,103 @@ class MonitorService : Service() {
         registerNetworkMonitoring()
 
         if (running.compareAndSet(false, true)) {
+            lastProgressAt = System.currentTimeMillis()
+            watchdogWarningShown = false
+            watchdogRecoveryRequested = false
+            watchdogPausedAt = 0L
+            watchdogRecoveryAttempts = 0
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+            watchdogHandler.postDelayed(watchdogRunnable, 60_000)
             monitorThread = Thread({ Log.i(TAG, "Потік моніторингу запущено"); runMonitor(role, delay, groups) }, "NasheSvitloMonitor").also { it.start() }
         }
         return START_STICKY
     }
 
     private fun runMonitor(role: Int, delay: Long, groupsText: String) {
-        Log.i(TAG, "Перевірка налаштувань і Telegram")
-        try {
-            val credentials = CredentialsStore.load(this)
-                ?: throw IllegalStateException("Спочатку збережи Telegram-дані в розділі авторизації.")
-            val apiId = credentials.apiId.toLongOrNull()
-                ?: throw IllegalStateException("API ID має бути числом.")
-            Log.i(TAG, "Дані облікового запису прочитані; авторизацію перевірить Python після підключення")
+        while (true) {
+            Log.i(TAG, "Перевірка налаштувань і Telegram")
+            try {
+                val credentials = CredentialsStore.load(this)
+                    ?: throw IllegalStateException("Спочатку збережи Telegram-дані в розділі авторизації.")
+                val apiId = credentials.apiId.toLongOrNull()
+                    ?: throw IllegalStateException("API ID має бути числом.")
+                Log.i(TAG, "Дані облікового запису прочитані; авторизацію перевірить Python після підключення")
 
-            val settings = SettingsStore.load(this)
-            val sources = settings.sourceChannels.split(Regex("[\\r\\n,;]+" )).map { it.trim() }.filter { it.isNotEmpty() }
-            val groups = groupsText.split(Regex("[,;\\s]+" )).map { it.trim() }.filter { it.isNotEmpty() }
-            if (sources.isEmpty()) throw IllegalStateException("Не вказані канали-джерела.")
-            if (groups.isEmpty()) throw IllegalStateException("Не вказані групи для моніторингу.")
-            updateNotification("Telegram підключається · групи: ${groups.joinToString(", ")}")
-            TelegramRuntime.startMonitor(
-                apiId, credentials.apiHash, credentials.botToken, credentials.phone,
-                sources, settings.targetChannel, role, delay, groups
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "ПОМИЛКА MONITOR SERVICE", e)
-            running.set(false)
-            val message = if (stopRequested.getAndSet(false)) {
-                "Зупинено"
-            } else {
-                "Помилка: ${e.message ?: e.javaClass.simpleName}"
+                val settings = SettingsStore.load(this)
+                val sources = settings.sourceChannels.split(Regex("[\\r\\n,;]+" )).map { it.trim() }.filter { it.isNotEmpty() }
+                val groups = groupsText.split(Regex("[,;\\s]+" )).map { it.trim() }.filter { it.isNotEmpty() }
+                if (sources.isEmpty()) throw IllegalStateException("Не вказані канали-джерела.")
+                if (groups.isEmpty()) throw IllegalStateException("Не вказані групи для моніторингу.")
+                updateNotification("Telegram підключається · групи: ${groups.joinToString(", ")}")
+                pythonCallActive = true
+                try {
+                    TelegramRuntime.startMonitor(
+                        apiId, credentials.apiHash, credentials.botToken, credentials.phone,
+                        sources, settings.targetChannel, role, delay, groups
+                    )
+                } finally {
+                    pythonCallActive = false
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "ПОМИЛКА MONITOR SERVICE", e)
+                if (watchdogRecoveryRequested && !stopRequested.get()) {
+                    logDiagnostic("WATCHDOG: Python завершився з помилкою під час відновлення; повторний запуск")
+                    watchdogRecoveryRequested = false
+                    lastProgressAt = System.currentTimeMillis()
+                    watchdogWarningShown = false
+                    try {
+                        Thread.sleep(5_000)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        stopRequested.set(true)
+                    }
+                    if (!stopRequested.get()) continue
+                }
+                running.set(false)
+                val message = if (stopRequested.getAndSet(false)) {
+                    "Зупинено"
+                } else {
+                    "Помилка: ${e.message ?: e.javaClass.simpleName}"
+                }
+                watchdogHandler.removeCallbacks(watchdogRunnable)
+                updateStatus(message)
+                updateNotification(message, message != "Зупинено" && !message.startsWith("Помилка:"))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
             }
-            updateStatus(message)
-            updateNotification(message, message != "Зупинено" && !message.startsWith("Помилка:"))
-            stopForeground(STOP_FOREGROUND_REMOVE)
+
+            if (watchdogRecoveryRequested && !stopRequested.get()) {
+                logDiagnostic("WATCHDOG: попередній Python-потік завершився; повторний запуск моніторингу")
+                watchdogRecoveryRequested = false
+                lastProgressAt = System.currentTimeMillis()
+                watchdogWarningShown = false
+                try {
+                    Thread.sleep(5_000)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    stopRequested.set(true)
+                }
+                if (!stopRequested.get()) continue
+            }
+
+            running.set(false)
+            watchdogHandler.removeCallbacks(watchdogRunnable)
+            if (stopRequested.getAndSet(false)) {
+                updateStatus("Зупинено")
+                updateNotification("Зупинено", false)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
             stopSelf()
             return
         }
-        running.set(false)
-        if (stopRequested.getAndSet(false)) {
-            updateStatus("Зупинено")
-            updateNotification("Зупинено", false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        }
-        stopSelf()
     }
 
-    private fun requestMonitorStop() {
+    private fun requestMonitorStop(watchdog: Boolean = false) {
         if (!running.get()) return
-        stopRequested.set(true)
+        if (!watchdog) stopRequested.set(true)
         Thread({
             repeat(60) {
                 if (!running.get()) return@Thread
@@ -328,7 +460,19 @@ class MonitorService : Service() {
                         val accepted = Python.getInstance()
                             .getModule("telegram_engine")
                             .callAttr("stop_monitor").toBoolean()
-                        if (accepted) return@Thread
+                        if (accepted) {
+                            repeat(120) {
+                                if (!pythonCallActive) return@Thread
+                                try { Thread.sleep(500) } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    return@Thread
+                                }
+                            }
+                            if (pythonCallActive) {
+                                logDiagnostic("WATCHDOG: Python не завершився за 60 секунд; повторний запуск заблоковано")
+                            }
+                            return@Thread
+                        }
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Очікування запуску Python для зупинки", e)
@@ -387,6 +531,7 @@ class MonitorService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy: сервіс зупиняється")
         networkStatusHandler.removeCallbacks(networkStatusRefresh)
+        watchdogHandler.removeCallbacks(watchdogRunnable)
         unregisterNetworkMonitoring()
         networkExecutor.shutdown()
         stopMonitorAndSelfIfRunning()

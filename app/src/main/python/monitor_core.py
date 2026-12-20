@@ -90,6 +90,14 @@ def update_internet_status(available):
             pass
 
 
+def _report_progress():
+    try:
+        from java import jclass
+        jclass("ua.nashesvitlo.monitor.MonitorService").reportProgress()
+    except Exception:
+        pass
+
+
 def _health_error(subsystem, active):
     try:
         from java import jclass
@@ -1420,6 +1428,7 @@ class Monitor:
                                 history_sync_complete = False
                             break
 
+                        _report_progress()
                         self.last_ids[chat_id] = int(message.id)
                         _save(FILES["last_ids"], self.last_ids)
 
@@ -1427,6 +1436,9 @@ class Monitor:
                             if was_disconnected:
                                 history_sync_complete = False
                             break
+
+                    if not _stop_event.is_set():
+                        _report_progress()
 
                     if was_disconnected and not history_sync_complete:
                         break
