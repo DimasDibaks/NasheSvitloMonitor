@@ -1,6 +1,7 @@
 package ua.nashesvitlo.monitor
 
 import android.app.*
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -20,6 +21,12 @@ class MonitorService : Service() {
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
+        private const val MAX_SAME_ERRORS = 10
+        private const val MIN_RESTART_INTERVAL_MS = 5 * 60 * 1000L
+        private const val PREFS_WATCHDOG = "error_watchdog"
+        private const val KEY_LAST_RESTART = "last_restart_ms"
+        private var lastErrorKey: String? = null
+        private var sameErrorCount = 0
         @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var internetLost = false
         private val diagnosticEntries = java.util.ArrayDeque<String>()
@@ -67,10 +74,39 @@ class MonitorService : Service() {
                 while (diagnosticEntries.size > 200) diagnosticEntries.removeFirst()
             }
             Log.i(TAG, message)
+            trackRepeatedErrors(message, value)
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(displayMessage, !value.contains("зупинено"))
                 MainActivity.updateMonitorStatus(displayMessage)
             }
+        }
+
+        /** Normalizes an error so the same error with a different retry delay counts as identical. */
+        private fun errorKey(message: String): String =
+            message.replace(Regex("\\s*Наступна спроба через.*$"), "").trim()
+
+        /** Counts identical errors in a row; restarts the app when the limit is reached. */
+        @Synchronized
+        private fun trackRepeatedErrors(message: String, lowerValue: String) {
+            val recovered = lowerValue.contains("з'єднання з telegram відновлено") ||
+                lowerValue.contains("моніторинг працює") ||
+                lowerValue.contains("зупинено")
+            if (recovered) {
+                lastErrorKey = null
+                sameErrorCount = 0
+                return
+            }
+            if (!lowerValue.contains("помилка")) return
+
+            val key = errorKey(message)
+            if (key == lastErrorKey) sameErrorCount++ else { lastErrorKey = key; sameErrorCount = 1 }
+            if (sameErrorCount < MAX_SAME_ERRORS) return
+
+            lastErrorKey = null
+            sameErrorCount = 0
+            val service = instance ?: return
+            if (service.stopRequested.get()) return
+            service.restartAfterRepeatedErrors(key)
         }
     }
 
@@ -154,6 +190,29 @@ class MonitorService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
         stopSelf()
+    }
+
+    private fun restartAfterRepeatedErrors(errorText: String) {
+        val prefs = getSharedPreferences(PREFS_WATCHDOG, MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(KEY_LAST_RESTART, 0L)
+        if (now - last < MIN_RESTART_INTERVAL_MS) {
+            Log.w(TAG, "Watchdog: перезапуск пропущено (останній був менш ніж 5 хв тому)")
+            return
+        }
+        prefs.edit().putLong(KEY_LAST_RESTART, now).commit()
+        Log.w(TAG, "Watchdog: $MAX_SAME_ERRORS однакових помилок підряд, перезапуск. Помилка: $errorText")
+
+        val intent = Intent(this, MonitorService::class.java).setAction(ACTION_START)
+        val pending = if (Build.VERSION.SDK_INT >= 26) {
+            PendingIntent.getForegroundService(this, 5102, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        } else {
+            PendingIntent.getService(this, 5102, intent, PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val alarm = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarm.set(AlarmManager.RTC_WAKEUP, now + 3000, pending)
+        // Повний перезапуск процесу (разом із вбудованим Python); сервіс START_STICKY також піднімається системою.
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun requestMonitorStop() {
