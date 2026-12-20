@@ -3,6 +3,7 @@ package ua.nashesvitlo.monitor
 import android.app.*
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -24,6 +25,12 @@ class MonitorService : Service() {
         const val EXTRA_GROUPS = "groups"
         private const val CHANNEL_ID = "monitor_status"
         private const val NOTIFICATION_ID = 5101
+        private const val MAX_SAME_ERRORS = 10
+        private const val MIN_RESTART_INTERVAL_MS = 5 * 60 * 1000L
+        private const val PREFS_WATCHDOG = "error_watchdog"
+        private const val KEY_LAST_RESTART = "last_restart_ms"
+        private var lastErrorKey: String? = null
+        private var sameErrorCount = 0
         @Volatile private var lastStatus = "Моніторинг не запущено"
         @Volatile private var internetLost = false
         private val healthErrors = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -161,6 +168,7 @@ class MonitorService : Service() {
             lastStatus = displayMessage
 
             appendDiagnostic(message)
+            trackRepeatedErrors(message, value)
             Handler(Looper.getMainLooper()).post {
                 instance?.updateNotification(
                     when {
@@ -173,6 +181,45 @@ class MonitorService : Service() {
                 )
                 MainActivity.updateMonitorStatus(displayMessage)
             }
+        }
+
+        /** Normalizes an error so the same error with a different retry delay counts as identical. */
+        private fun errorKey(message: String): String =
+            message.replace(Regex("\\s*Наступна спроба через.*$"), "").trim()
+
+        /** Counts identical errors in a row; restarts the app when the limit is reached. */
+        @Synchronized
+        private fun trackRepeatedErrors(message: String, lowerValue: String) {
+            val recovered = lowerValue.contains("з'єднання з telegram відновлено") ||
+                lowerValue.contains("інтернет відновлено") ||
+                lowerValue.contains("моніторинг працює") ||
+                lowerValue.contains("зупинено")
+            if (recovered) {
+                lastErrorKey = null
+                sameErrorCount = 0
+                return
+            }
+            if (!lowerValue.contains("помилка")) {
+                lastErrorKey = null
+                sameErrorCount = 0
+                return
+            }
+            // Без інтернету перезапуск не допоможе, тому такі помилки не рахуємо.
+            if (internetLost) {
+                lastErrorKey = null
+                sameErrorCount = 0
+                return
+            }
+
+            val key = errorKey(message)
+            if (key == lastErrorKey) sameErrorCount++ else { lastErrorKey = key; sameErrorCount = 1 }
+            if (sameErrorCount < MAX_SAME_ERRORS) return
+
+            lastErrorKey = null
+            sameErrorCount = 0
+            val service = instance ?: return
+            if (service.stopRequested.get()) return
+            service.restartAfterRepeatedErrors(key)
         }
     }
 
@@ -447,6 +494,25 @@ class MonitorService : Service() {
             stopSelf()
             return
         }
+    }
+
+    private fun restartAfterRepeatedErrors(errorText: String) {
+        val prefs = getSharedPreferences(PREFS_WATCHDOG, MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(KEY_LAST_RESTART, 0L)
+
+        if (now - last < MIN_RESTART_INTERVAL_MS) {
+            appendDiagnostic("Перезапуск після однакових помилок пропущено: діє інтервал 5 хвилин")
+            return
+        }
+
+        if (!running.get() || stopRequested.get()) return
+
+        prefs.edit().putLong(KEY_LAST_RESTART, now).commit()
+        appendDiagnostic("10 однакових помилок підряд; запит контрольованого перезапуску. Помилка: $errorText")
+
+        watchdogRecoveryRequested = true
+        requestMonitorStop(watchdog = true)
     }
 
     private fun requestMonitorStop(watchdog: Boolean = false) {
