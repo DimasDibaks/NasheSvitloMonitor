@@ -609,6 +609,7 @@ class Monitor:
         except (TypeError, ValueError):
             self.empty_greeting_id = 0
         self._cleanup_wakeup = asyncio.Event()
+        self._pin_wakeup = asyncio.Event()
         self._cleanup_requested = False
         self._network_wakeup = asyncio.Event()
         self._timeline_wakeup = asyncio.Event()
@@ -1037,12 +1038,6 @@ class Monitor:
                 )
             caption = "\n".join(short_lines)
 
-            waiting_message_id = None
-            if date_value != datetime.now().date():
-                waiting_message_id = await self._destination_find(
-                    "💜Ку-ку! Чекаємо на новини (насправді, ні 😊 )!💜"
-                )
-
             text_message_id, photo_message_id = await self._send_timeline_failover(
                 message.chat_id, message.id, caption, schedule, date_value, historical
             )
@@ -1079,21 +1074,7 @@ class Monitor:
                 ]
                 self.timeline_messages.append(record)
                 _save(FILES["timelines"], self.timeline_messages)
-
-                now = datetime.now()
-                is_today = date_value == now.date()
-                if (
-                    not historical
-                    and (is_today or waiting_message_id is not None)
-                    and not self.emergency_active
-                    and not _schedule_is_expired(record, now)
-                ):
-                    self.last_schedule_pin = int(message_id)
-                    _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
-                    try:
-                        await self._pin_message(message_id)
-                    except Exception as exc:
-                        _status(f"Не вдалося одразу закріпити новий графік {message_id}: {type(exc).__name__}: {exc}")
+                self._pin_wakeup.set()
 
                 self._cleanup_requested = True
                 self._cleanup_wakeup.set()
@@ -1117,11 +1098,6 @@ class Monitor:
         async with lock:
             if self.processed.get(key):
                 return True
-            message_kind = "історичне" if historical else "нове"
-            _status(
-                f"Отримано повідомлення: {chat_name}; ID {message.id}; "
-                f"тип: {message_kind}"
-            )
             normalized = _norm(text)
             if any(_norm(phrase) in normalized for phrase in EXCLUDE_SOURCE_PHRASES):
                 _status(f"Повідомлення {message.id} відфільтровано: заборонена фраза джерела")
@@ -1255,7 +1231,6 @@ class Monitor:
                     re.search(rf"(?<![\d.]){re.escape(group)}(?![\d.])", text)
                     for group in self.groups
                 ):
-                    _status(f"Повідомлення {message.id} пропущено: не знайдено потрібну групу")
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     return True
@@ -2314,9 +2289,6 @@ class Monitor:
                             )
                         )
 
-                        await self._ensure_empty_chat_greeting()
-
-
                         remaining_due = any(
                             (
                                 (expiry := _schedule_expiry(item)) is not None
@@ -2390,6 +2362,10 @@ class Monitor:
                             datetime.now() + timedelta(minutes=5)
                             if remaining_due else None
                         )
+
+                        if not remaining_due:
+                            await self._ensure_empty_chat_greeting()
+                            self._pin_wakeup.set()
                     except Exception as exc:
                         if requested_cleanup:
                             self._cleanup_requested = True
@@ -2597,10 +2573,14 @@ class Monitor:
         retry_index = 0
 
         while not _stop_event.is_set():
+            # Сигнал очищується до перевірки стану, щоб не загубити
+            # подію, яка надійде під час виконання цього циклу.
+            self._pin_wakeup.clear()
+            retry_delay = None
+
             try:
                 now = datetime.now()
                 candidates = []
-                today_records = []
 
                 for record in self.timeline_messages:
                     try:
@@ -2612,9 +2592,6 @@ class Monitor:
                         )
                         if candidate_id <= 0:
                             continue
-
-                        if schedule_date == now.date():
-                            today_records.append((schedule_date, candidate_id))
 
                         if (
                             schedule_date >= now.date()
@@ -2629,17 +2606,21 @@ class Monitor:
                 ]
                 if today_candidates:
                     selected = max(today_candidates, key=lambda item: item[1])
-                elif today_records and candidates:
-                    selected = min(candidates, key=lambda item: (item[0], -item[1]))
+                elif candidates:
+                    selected = min(
+                        candidates, key=lambda item: (item[0], -item[1])
+                    )
                 else:
                     selected = None
 
                 message_id = selected[1] if selected else None
+
                 if message_id and int(self.last_schedule_pin or 0) != message_id:
                     self.last_schedule_pin = int(message_id)
                     _save(FILES["schedule_pin"], {"id": self.last_schedule_pin})
 
                 current_pinned = int(self.last_pinned or 0)
+
                 if (
                     not self.emergency_active
                     and message_id
@@ -2653,28 +2634,35 @@ class Monitor:
                         actual_message is not None
                         and getattr(actual_message, "pinned", False)
                     ):
-                        _status(f"Перевірка закріплення: повідомлення {message_id} вже закріплене в Telegram")
+                        _status(
+                            f"Повідомлення {message_id} вже закріплене в Telegram"
+                        )
                         self.last_pinned = int(message_id)
-                        _save(
-                            FILES["last_pinned"],
-                            {"id": int(message_id)}
-                        )
+                        _save(FILES["last_pinned"], {"id": int(message_id)})
                     else:
-                        reason = (
-                            "last_pinned=0"
-                            if not current_pinned
-                            else "message_id_changed"
+                        greeting = (
+                            "💜Ку-ку! Чекаємо на новини "
+                            "(насправді, ні 😊 )!💜"
                         )
+                        greeting_id = await self._destination_find(greeting)
+
+                        if greeting_id is not None:
+                            self.empty_greeting_id = int(greeting_id)
+                            if not await self._remove_empty_chat_greeting():
+                                raise RuntimeError(
+                                    "Не вдалося прибрати привітання перед закріпленням графіка"
+                                )
+                        elif self.empty_greeting_id:
+                            self.empty_greeting_id = 0
+                            _save(FILES["empty_greeting"], {"id": 0})
+
                         await self._pin_message(message_id)
 
                     retry_index = 0
-                    delay = 20
-                else:
-                    delay = 20
 
             except Exception as exc:
                 _health_error("pin", True)
-                delay = retry_delays[
+                retry_delay = retry_delays[
                     min(retry_index, len(retry_delays) - 1)
                 ]
                 retry_index = min(
@@ -2683,15 +2671,26 @@ class Monitor:
                 _status(
                     f"Помилка закріплення: "
                     f"{type(exc).__name__}: {exc!r}. "
-                    f"Наступна спроба через {delay} с."
+                    f"Повторна спроба через {retry_delay} с."
                 )
 
+            # У штатному режимі — лише очікування події або зупинки.
+            # Тайм-аут є тільки повторною спробою після помилки.
+            stop_task = asyncio.create_task(_stop_event.wait())
+            pin_task = asyncio.create_task(self._pin_wakeup.wait())
             try:
-                await asyncio.wait_for(
-                    _stop_event.wait(), timeout=delay
+                await asyncio.wait(
+                    [stop_task, pin_task],
+                    timeout=retry_delay,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            except asyncio.TimeoutError:
-                pass
+            finally:
+                for task in (stop_task, pin_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(
+                    stop_task, pin_task, return_exceptions=True
+                )
 
     async def _restore_emergency_state(self):
         latest_event = None
