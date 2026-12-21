@@ -671,6 +671,7 @@ class MainActivity : Activity() {
             }
         }
         outlineButton(batteryExemptionButton)
+        batteryExemptionButton.setBackgroundColor(0xFF7B1FA2.toInt())
         mainScreen.addView(batteryExemptionButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
         ))
