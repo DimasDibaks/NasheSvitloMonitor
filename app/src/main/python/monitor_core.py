@@ -286,7 +286,10 @@ def _is_emergency(text):
         "аварійне вимкнення світла",
         "аварійних та екстрених відключень",
     )
-    return any(phrase in value for phrase in phrases)
+    return (
+        any(phrase in value for phrase in phrases)
+        or bool(re.search(r"\bграфік\w*\b.*\bне\s+ді\w*\b", value))
+    )
 
 
 def _is_emergency_cancel(text):
@@ -1251,8 +1254,7 @@ class Monitor:
             )
             _status(
                 f"Повідомлення оброблено: {chat_name}; ID джерела {message.id}; "
-                f"тип: {result_type}; ID публікації: {result_id}; "
-                f"тип надходження: {message_kind}"
+                f"тип: {result_type}; ID публікації: {result_id}"
             )
             self.processed[key] = True
             _save(FILES["processed"], self.processed)
@@ -2712,7 +2714,7 @@ class Monitor:
                 )
                 if _is_emergency_cancel(text) and not has_schedule:
                     state = False
-                elif _is_emergency(text) and not has_schedule:
+                elif _is_emergency(text):
                     state = True
                 else:
                     continue
