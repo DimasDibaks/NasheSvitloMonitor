@@ -1185,7 +1185,10 @@ class Monitor:
                 _save(FILES["emergency_message"], self.emergency_message)
                 self._cleanup_wakeup.set()
             elif _is_emergency(text):
-                if self.emergency_message.get("type") == "activation":
+                if (
+                    self.emergency_message.get("type") == "activation"
+                    and self.emergency_message.get("id")
+                ):
                     self.processed[key] = True
                     _save(FILES["processed"], self.processed)
                     _status("Повторну аварійну активацію пропущено: активація вже опублікована")
